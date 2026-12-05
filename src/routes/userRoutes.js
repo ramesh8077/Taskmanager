@@ -30,6 +30,7 @@ router.get("/notifications", verifyToken, notificationController.listNotificatio
 router.get("/notifications/push-public-key", verifyToken, notificationController.getPushPublicKey);
 router.post("/notifications/push-subscriptions", verifyToken, notificationController.savePushSubscription);
 router.delete("/notifications/push-subscriptions", verifyToken, notificationController.deletePushSubscription);
+router.patch("/notifications/chat/read", verifyToken, notificationController.markChatNotificationsRead);
 router.patch(
   "/notifications/:id/read",
   verifyToken,

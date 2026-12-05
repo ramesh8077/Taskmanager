@@ -54,6 +54,19 @@ db.ActivityLog = require("./activityLog.model")(sequelize);
 db.Role = require("./role.model")(sequelize);
 db.Permission = require("./permission.model")(sequelize);
 db.RolePermission = require("./rolePermission.model")(sequelize);
+db.AttendanceSetting = require("./attendanceSetting.model")(sequelize);
+db.AttendancePreference = require("./attendancePreference.model")(sequelize);
+db.AttendanceRecord = require("./attendanceRecord.model")(sequelize);
+db.AttendanceSession = require("./attendanceSession.model")(sequelize);
+db.AttendanceRequest = require("./attendanceRequest.model")(sequelize);
+db.LeaveRequest = require("./leaveRequest.model")(sequelize);
+db.AttendanceHoliday = require("./attendanceHoliday.model")(sequelize);
+db.AttendanceShift = require("./attendanceShift.model")(sequelize);
+db.AttendanceCelebration = require("./attendanceCelebration.model")(sequelize);
+db.GeoFenceLocation = require("./geoFenceLocation.model")(sequelize);
+db.EmployeePayrollProfile = require("./employeePayrollProfile.model")(sequelize);
+db.TimesheetEntry = require("./timesheetEntry.model")(sequelize);
+db.NotificationLog = require("./notificationLog.model")(sequelize);
 
 // ─── 3. Define Associations ─────────────────────────────────────────────────
 
@@ -369,6 +382,48 @@ db.Meeting.hasMany(db.MeetingAttendance, { foreignKey: "meetingId", as: "attenda
 db.MeetingAttendance.belongsTo(db.Meeting, { foreignKey: "meetingId", as: "meeting" });
 db.MeetingAttendance.belongsTo(db.User, { foreignKey: "userId", as: "user" });
 db.User.hasMany(db.MeetingAttendance, { foreignKey: "userId", as: "meetingAttendance" });
+
+db.User.hasOne(db.AttendancePreference, { foreignKey: "userId", as: "attendancePreference", onDelete: "CASCADE" });
+db.AttendancePreference.belongsTo(db.User, { foreignKey: "userId", as: "user" });
+db.AttendanceSetting.belongsTo(db.User, { foreignKey: "updatedById", as: "updatedBy" });
+db.User.hasMany(db.AttendanceRecord, { foreignKey: "userId", as: "attendanceRecords", onDelete: "CASCADE" });
+db.AttendanceRecord.belongsTo(db.User, { foreignKey: "userId", as: "user" });
+db.AttendanceRecord.belongsTo(db.User, { foreignKey: "updatedById", as: "updatedBy" });
+db.AttendanceRecord.hasMany(db.AttendanceSession, { foreignKey: "attendanceRecordId", as: "sessions", onDelete: "CASCADE" });
+db.AttendanceSession.belongsTo(db.AttendanceRecord, { foreignKey: "attendanceRecordId", as: "record" });
+db.AttendanceSession.belongsTo(db.User, { foreignKey: "userId", as: "user" });
+db.User.hasMany(db.AttendanceSession, { foreignKey: "userId", as: "attendanceSessions", onDelete: "CASCADE" });
+db.User.hasMany(db.AttendanceRequest, { foreignKey: "userId", as: "attendanceRequests", onDelete: "CASCADE" });
+db.AttendanceRequest.belongsTo(db.User, { foreignKey: "userId", as: "user" });
+db.AttendanceRequest.belongsTo(db.User, { foreignKey: "reviewedById", as: "reviewer" });
+db.AttendanceRequest.belongsTo(db.AttendanceSession, { foreignKey: "sessionId", as: "session" });
+db.User.hasMany(db.LeaveRequest, { foreignKey: "userId", as: "leaveRequests", onDelete: "CASCADE" });
+db.LeaveRequest.belongsTo(db.User, { foreignKey: "userId", as: "user" });
+db.LeaveRequest.belongsTo(db.User, { foreignKey: "reviewedById", as: "reviewer" });
+db.AttendanceShift.hasMany(db.AttendancePreference, { foreignKey: "shiftId", as: "preferences" });
+db.AttendancePreference.belongsTo(db.AttendanceShift, { foreignKey: "shiftId", as: "shift" });
+db.AttendanceShift.belongsTo(db.User, { foreignKey: "createdById", as: "creator" });
+db.AttendanceHoliday.belongsTo(db.User, { foreignKey: "createdById", as: "creator" });
+db.AttendanceCelebration.belongsTo(db.User, { foreignKey: "userId", as: "user" });
+db.AttendanceCelebration.belongsTo(db.ChatMessage, { foreignKey: "chatMessageId", as: "chatMessage" });
+
+db.GeoFenceLocation.belongsTo(db.User, { foreignKey: "createdById", as: "creator" });
+db.User.hasOne(db.EmployeePayrollProfile, { foreignKey: "userId", as: "payrollProfile", onDelete: "CASCADE" });
+db.EmployeePayrollProfile.belongsTo(db.User, { foreignKey: "userId", as: "user" });
+db.EmployeePayrollProfile.belongsTo(db.User, { foreignKey: "updatedById", as: "updatedBy" });
+db.AttendanceShift.hasMany(db.AttendanceRecord, { foreignKey: "shiftId", as: "attendanceRecords" });
+db.AttendanceRecord.belongsTo(db.AttendanceShift, { foreignKey: "shiftId", as: "shift" });
+
+db.User.hasMany(db.TimesheetEntry, { foreignKey: "userId", as: "timesheetEntries", onDelete: "CASCADE" });
+db.TimesheetEntry.belongsTo(db.User, { foreignKey: "userId", as: "user" });
+db.TimesheetEntry.belongsTo(db.User, { foreignKey: "reviewedById", as: "reviewer" });
+db.TimesheetEntry.belongsTo(db.AttendanceRecord, { foreignKey: "attendanceRecordId", as: "attendanceRecord" });
+db.AttendanceRecord.hasMany(db.TimesheetEntry, { foreignKey: "attendanceRecordId", as: "timesheetEntries" });
+db.TimesheetEntry.belongsTo(db.Project, { foreignKey: "projectId", as: "project" });
+db.Project.hasMany(db.TimesheetEntry, { foreignKey: "projectId", as: "timesheetEntries" });
+db.TimesheetEntry.belongsTo(db.Task, { foreignKey: "taskId", as: "task" });
+db.Task.hasMany(db.TimesheetEntry, { foreignKey: "taskId", as: "timesheetEntries" });
+db.NotificationLog.belongsTo(db.User, { foreignKey: "userId", as: "user" });
 
 const { sendPushForNotification } = require("../lib/pushNotifications");
 const dispatchPush = (notification, transaction) => {

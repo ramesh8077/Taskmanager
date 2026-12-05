@@ -33,6 +33,9 @@ const settingsRoutes = require("../src/routes/settingsRoutes");
 const meetingRoutes = require("../src/routes/meetingRoutes");
 const chatRoutes = require("../src/routes/chatRoutes");
 const aiRoutes = require("../src/routes/aiRoutes");
+const attendanceRoutes = require("../src/routes/attendanceRoutes");
+const leaveRoutes = require("../src/routes/leaveRoutes");
+const timesheetRoutes = require("../src/routes/timesheetRoutes");
 
 // ─── Import Database ────────────────────────────────────────────────────────
 
@@ -103,6 +106,11 @@ function ensureDB() {
           "202611270003-chat-attachment-chunks.js",
           "202611270004-chat-message-delete.js",
           "202611270005-chat-message-edit.js",
+          "202611300001-attendance-module.js",
+          "202611300002-attendance-enhancements.js",
+          "202611300003-calendar-holidays-birthdays.js",
+          "202611300004-chat-celebrations.js",
+          "202612020001-enterprise-attendance-suite.js",
         ];
         if (
           requiredMigrations.some(
@@ -161,6 +169,9 @@ app.use("/api/settings", settingsRoutes);
 app.use("/api/meetings", meetingRoutes);
 app.use("/api/chat", chatRoutes);
 app.use("/api/ai", aiRoutes);
+app.use("/api/attendance", attendanceRoutes);
+app.use("/api/leaves", leaveRoutes);
+app.use("/api/timesheets", timesheetRoutes);
 
 // ─── 404 Handler ────────────────────────────────────────────────────────────
 

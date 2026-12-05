@@ -1,6 +1,15 @@
+const { Op } = require("sequelize");
 const db = require("../models");
+const {
+  DEFAULT_SETTINGS,
+  formatDateInTimezone,
+  monthRange,
+  listMonthWorkingDays,
+  isLateCheckIn,
+} = require("../lib/attendanceHelpers");
+const { loadLivePresenceMap } = require("../lib/attendanceLinkHelpers");
 
-const { Task, Ticket, User } = db;
+const { Task, Ticket, User, AttendanceSetting, AttendanceRecord, AttendanceHoliday } = db;
 
 async function getWorkspaceReport(req, res) {
   try {
@@ -20,17 +29,38 @@ async function getWorkspaceReport(req, res) {
         raw: true,
       }),
     ]);
+
     const completedTasks = taskGroups
       .filter((row) => ["Completed", "DONE"].includes(row.status))
       .reduce((total, row) => total + Number(row.count), 0);
     const resolvedTickets = ticketGroups
       .filter((row) => ["Resolved", "Closed", "DONE"].includes(row.status))
       .reduce((total, row) => total + Number(row.count), 0);
+
     const departments = new Map();
+    const ensureDept = (deptName) => {
+      const key = deptName || "Unassigned";
+      if (!departments.has(key)) {
+        departments.set(key, {
+          department: key,
+          tasks: 0,
+          completedTasks: 0,
+          tickets: 0,
+          resolvedTickets: 0,
+          activeMembers: 0,
+          presentToday: 0,
+          onLeaveToday: 0,
+          attendanceRate: 0,
+          onTimeRate: 0,
+          lateDays: 0,
+          leaveDays: 0,
+        });
+      }
+      return departments.get(key);
+    };
+
     for (const row of [...taskGroups.map((item) => ({ ...item, type: "tasks" })), ...ticketGroups.map((item) => ({ ...item, type: "tickets" }))]) {
-      const department = row.department || "Unassigned";
-      if (!departments.has(department)) departments.set(department, { department, tasks: 0, completedTasks: 0, tickets: 0, resolvedTickets: 0 });
-      const summary = departments.get(department);
+      const summary = ensureDept(row.department);
       const count = Number(row.count);
       if (row.type === "tasks") {
         summary.tasks += count;
@@ -40,6 +70,139 @@ async function getWorkspaceReport(req, res) {
         if (["Resolved", "Closed", "DONE"].includes(row.status)) summary.resolvedTickets += count;
       }
     }
+
+    // Enrich with Attendance summary per department (no monthly working hours).
+    let attendanceSummary = {
+      month: new Date().toISOString().slice(0, 7),
+      attendanceRate: 0,
+      onTimeRate: 0,
+      presentToday: 0,
+      onLeaveToday: 0,
+      lateDays: 0,
+      leaveDays: 0,
+    };
+
+    try {
+      const settingRow = await AttendanceSetting.findOne({ order: [["id", "ASC"]], raw: true });
+      const settings = settingRow || { ...DEFAULT_SETTINGS };
+      const tz = settings.timezone || DEFAULT_SETTINGS.timezone;
+      const todayDate = formatDateInTimezone(new Date(), tz);
+      const month = req.query?.month && /^\d{4}-\d{2}$/.test(req.query.month)
+        ? req.query.month
+        : todayDate.slice(0, 7);
+      const { startDate, endDate } = monthRange(month);
+
+      const activeUsers = await User.findAll({
+        where: { status: "ACTIVE", isActive: true },
+        attributes: ["id", "department"],
+        raw: true,
+      });
+
+      const activeIds = activeUsers.map((u) => Number(u.id));
+      const [monthRecords, holidays, presenceMap] = await Promise.all([
+        activeIds.length
+          ? AttendanceRecord.findAll({
+              where: {
+                userId: { [Op.in]: activeIds },
+                attendanceDate: { [Op.between]: [startDate, endDate] },
+              },
+              attributes: ["userId", "attendanceDate", "status", "firstCheckInAt"],
+              raw: true,
+            })
+          : [],
+        AttendanceHoliday.findAll({
+          where: {
+            holidayDate: { [Op.between]: [startDate, endDate] },
+            isOptional: false,
+          },
+          attributes: ["holidayDate"],
+          raw: true,
+        }),
+        loadLivePresenceMap(activeIds, settings),
+      ]);
+
+      const holidaySet = new Set(holidays.map((h) => String(h.holidayDate)));
+      const eligibleDays = listMonthWorkingDays(
+        month,
+        settings.workingDays,
+        todayDate,
+        holidaySet,
+        settings.secondFourthSaturdayOff !== false
+      );
+      const eligibleSet = new Set(eligibleDays);
+      const userDeptMap = new Map(activeUsers.map((u) => [Number(u.id), u.department || "Unassigned"]));
+
+      const deptCounters = new Map();
+      for (const u of activeUsers) {
+        const deptName = u.department || "Unassigned";
+        const deptEntry = ensureDept(deptName);
+        deptEntry.activeMembers += 1;
+
+        const todayPresence = presenceMap.get(Number(u.id));
+        if (todayPresence?.isCheckedIn || todayPresence?.status === "PRESENT" || todayPresence?.status === "LATE") {
+          deptEntry.presentToday += 1;
+          attendanceSummary.presentToday += 1;
+        } else if (todayPresence?.status === "LEAVE") {
+          deptEntry.onLeaveToday += 1;
+          attendanceSummary.onLeaveToday += 1;
+        }
+
+        if (!deptCounters.has(deptName)) {
+          deptCounters.set(deptName, { attended: 0, eligibleTotal: 0, onTime: 0, withCheckIn: 0, late: 0, leave: 0 });
+        }
+        deptCounters.get(deptName).eligibleTotal += eligibleDays.length;
+      }
+
+      let totalAttended = 0;
+      let totalEligible = activeUsers.length * eligibleDays.length;
+      let totalOnTime = 0;
+      let totalWithCheckIn = 0;
+
+      for (const rec of monthRecords) {
+        const deptName = userDeptMap.get(Number(rec.userId));
+        if (!deptName || !deptCounters.has(deptName)) continue;
+        const dc = deptCounters.get(deptName);
+
+        if (eligibleSet.has(String(rec.attendanceDate)) && ["PRESENT", "LATE", "HALF_DAY"].includes(rec.status)) {
+          dc.attended += 1;
+          totalAttended += 1;
+        }
+        if (rec.status === "LATE") {
+          dc.late += 1;
+          attendanceSummary.lateDays += 1;
+        }
+        if (rec.status === "LEAVE") {
+          dc.leave += 1;
+          attendanceSummary.leaveDays += 1;
+        }
+        if (rec.firstCheckInAt && rec.status !== "LEAVE" && rec.status !== "ABSENT") {
+          dc.withCheckIn += 1;
+          totalWithCheckIn += 1;
+          if (!isLateCheckIn(rec.firstCheckInAt, settings)) {
+            dc.onTime += 1;
+            totalOnTime += 1;
+          }
+        }
+      }
+
+      for (const [deptName, dc] of deptCounters.entries()) {
+        const entry = ensureDept(deptName);
+        entry.attendanceRate = dc.eligibleTotal ? Math.round((dc.attended / dc.eligibleTotal) * 100) : 0;
+        entry.onTimeRate = dc.withCheckIn ? Math.round((dc.onTime / dc.withCheckIn) * 100) : 0;
+        entry.lateDays = dc.late;
+        entry.leaveDays = dc.leave;
+      }
+
+      attendanceSummary = {
+        ...attendanceSummary,
+        month,
+        attendanceRate: totalEligible ? Math.round((totalAttended / totalEligible) * 100) : 0,
+        onTimeRate: totalWithCheckIn ? Math.round((totalOnTime / totalWithCheckIn) * 100) : 0,
+      };
+    } catch {
+      // Keep base report working if attendance tables are unavailable in tests.
+    }
+
     return res.status(200).json({
       success: true,
       message: "Workspace report fetched successfully.",
@@ -53,6 +216,7 @@ async function getWorkspaceReport(req, res) {
           resolvedTickets,
           members: memberTotal,
           activeMembers,
+          attendance: attendanceSummary,
         },
         departments: [...departments.values()].sort((a, b) => a.department.localeCompare(b.department)),
       },

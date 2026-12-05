@@ -612,3 +612,43 @@ test("editMessage allows sender within 3 hours, sets editedAt, and blocks after 
     db.User.findAll = originalUserFindAll;
   }
 });
+
+const notificationController = require("../controllers/notificationController");
+
+test("listMessages automatically marks unread chat notifications as read when opening chat", async () => {
+  const originalFindAll = db.ChatMessage.findAll;
+  const originalUserCount = db.User.count;
+  const originalNotifUpdate = db.Notification.update;
+  const originalHiddenFindAll = db.ChatMessageHidden.findAll;
+  let capturedWhere = null;
+
+  db.User.count = async () => 3;
+  db.ChatMessageHidden.findAll = async () => [];
+  db.ChatMessage.findAll = async () => [
+    { id: 10, userId: 2, message: "hello", createdAt: "2026-12-05T10:00:00Z" },
+  ];
+  db.Notification.update = async (values, options) => {
+    assert.ok(values.readAt instanceof Date);
+    capturedWhere = options.where;
+    return [4];
+  };
+
+  try {
+    const res = createMockRes();
+    await chatController.listMessages({ query: {}, user: { id: 7 } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.data.markedChatNotificationsCount, 4);
+    assert.equal(capturedWhere.userId, 7);
+    assert.equal(capturedWhere.readAt, null);
+
+    const directRes = createMockRes();
+    await notificationController.markChatNotificationsRead({ user: { id: 7 } }, directRes);
+    assert.equal(directRes.statusCode, 200);
+    assert.equal(directRes.body.data.updatedCount, 4);
+  } finally {
+    db.ChatMessage.findAll = originalFindAll;
+    db.User.count = originalUserCount;
+    db.Notification.update = originalNotifUpdate;
+    db.ChatMessageHidden.findAll = originalHiddenFindAll;
+  }
+});

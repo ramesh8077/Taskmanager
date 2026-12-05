@@ -24,6 +24,10 @@ const {
 const { assignableUserIds, assignableTicketUserIds, visibleUserIds } = require("../lib/queryFilters");
 const { reportingManagerScope } = require("../lib/reportingScope");
 const { REPORTING_POSITIONS } = require("../../shared/organization");
+const {
+  loadLivePresenceMap,
+  getMemberMonthlyAttendanceSummary,
+} = require("../lib/attendanceLinkHelpers");
 
 function taskScope(memberId, query) {
   const conditions = [{ assignedTo: memberId }];
@@ -76,12 +80,24 @@ const getMembers = async (req, res) => {
       order: [["name", "ASC"]],
     });
 
+    let presenceMap = new Map();
+    try {
+      presenceMap = await loadLivePresenceMap(members.map((m) => m.id));
+    } catch {
+      presenceMap = new Map();
+    }
+
+    const enrichedMembers = members.map((member) => ({
+      ...(typeof member.get === "function" ? member.get({ plain: true }) : member),
+      attendanceToday: presenceMap.get(Number(member.id)) || null,
+    }));
+
     return res.status(200).json({
       success: true,
       message: "Members fetched successfully.",
       data: {
-        count: members.length,
-        members,
+        count: enrichedMembers.length,
+        members: enrichedMembers,
       },
     });
   } catch (error) {
@@ -118,17 +134,45 @@ const getDirectory = async (req, res) => {
       group: ["department", "status"],
       raw: true,
     });
+    let presenceMap = new Map();
+    try {
+      presenceMap = await loadLivePresenceMap(members.map((m) => m.id));
+    } catch {
+      presenceMap = new Map();
+    }
+
     const teamsByDepartment = new Map();
+    const enrichedMembers = [];
     for (const member of members) {
-      const department = member.department || "Unassigned";
+      const plainMember = typeof member.get === "function" ? member.get({ plain: true }) : member;
+      const attendanceToday = presenceMap.get(Number(plainMember.id)) || null;
+      enrichedMembers.push({ ...plainMember, attendanceToday });
+
+      const department = plainMember.department || "Unassigned";
       if (!teamsByDepartment.has(department)) {
-        teamsByDepartment.set(department, { department, memberCount: 0, activeMemberCount: 0, leads: [], openTasks: 0, completedTasks: 0 });
+        teamsByDepartment.set(department, {
+          department,
+          memberCount: 0,
+          activeMemberCount: 0,
+          presentTodayCount: 0,
+          onLeaveTodayCount: 0,
+          leads: [],
+          openTasks: 0,
+          completedTasks: 0,
+        });
       }
       const team = teamsByDepartment.get(department);
       team.memberCount += 1;
-      if (member.isActive && member.status === "ACTIVE") team.activeMemberCount += 1;
-      if (["MANAGER", "SUB_MANAGER", "TEAM_LEAD"].includes(member.position) && member.isActive && member.status === "ACTIVE") {
-        team.leads.push({ id: member.id, name: member.name, position: member.position });
+      if (plainMember.isActive && plainMember.status === "ACTIVE") {
+        team.activeMemberCount += 1;
+        if (attendanceToday?.isCheckedIn || attendanceToday?.status === "PRESENT" || attendanceToday?.status === "LATE") {
+          team.presentTodayCount += 1;
+        } else if (attendanceToday?.status === "LEAVE") {
+          team.onLeaveTodayCount += 1;
+        }
+      }
+      if (["MANAGER", "SUB_MANAGER", "TEAM_LEAD"].includes(plainMember.position) && plainMember.isActive && plainMember.status === "ACTIVE") {
+        team.leads.push({ id: plainMember.id, name: plainMember.name, position: plainMember.position });
       }
     }
     for (const task of taskRows) {
@@ -140,7 +184,7 @@ const getDirectory = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Team directory fetched successfully.",
-      data: { members, teams: [...teamsByDepartment.values()] },
+      data: { members: enrichedMembers, teams: [...teamsByDepartment.values()] },
     });
   } catch (error) {
     console.error("Get Team Directory Error:", error);
@@ -194,10 +238,22 @@ const getTeamDirectory = async (req, res) => {
       counts.tickets += count;
       if (!['Resolved', 'Closed', 'DONE'].includes(row.status)) counts.openTickets += count;
     }
+    let presenceMap = new Map();
+    try {
+      presenceMap = await loadLivePresenceMap(ids);
+    } catch {
+      presenceMap = new Map();
+    }
+
     const data = members.map((member) => ({
       ...member.get({ plain: true }),
       ...(countsByMember.get(Number(member.id)) || { tasks: 0, openTasks: 0, tickets: 0, openTickets: 0 }),
+      attendanceToday: presenceMap.get(Number(member.id)) || null,
     }));
+    const presentToday = data.filter(
+      (m) => m.attendanceToday?.isCheckedIn || m.attendanceToday?.status === "PRESENT" || m.attendanceToday?.status === "LATE"
+    ).length;
+    const onLeaveToday = data.filter((m) => m.attendanceToday?.status === "LEAVE").length;
     return res.status(200).json({
       success: true,
       message: "Team directory fetched successfully.",
@@ -205,6 +261,8 @@ const getTeamDirectory = async (req, res) => {
         members: data,
         summary: {
           members: data.length,
+          presentToday,
+          onLeaveToday,
           tasks: data.reduce((total, member) => total + member.tasks, 0),
           openTasks: data.reduce((total, member) => total + member.openTasks, 0),
           tickets: data.reduce((total, member) => total + member.tickets, 0),
@@ -347,11 +405,19 @@ const getMemberOverview = async (req, res) => {
       order: [["title", "ASC"]],
     });
 
+    let attendanceSummary = null;
+    try {
+      attendanceSummary = await getMemberMonthlyAttendanceSummary(member.id);
+    } catch {
+      attendanceSummary = null;
+    }
+
     return res.status(200).json({
       success: true,
       message: "Team member overview fetched successfully.",
       data: {
         member,
+        attendanceSummary,
         summary: {
           total,
           completed: counts.Completed,

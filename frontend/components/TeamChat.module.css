@@ -1041,6 +1041,66 @@
   gap: 6px;
 }
 
+.chatCelebrationCard {
+  margin-top: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgb(236 72 153 / 38%);
+  background: linear-gradient(135deg, rgb(236 72 153 / 12%), rgb(245 158 11 / 12%));
+  display: grid;
+  gap: 8px;
+}
+
+.chatCelebrationCard.isAnniversary {
+  border-color: rgb(245 158 11 / 42%);
+  background: linear-gradient(135deg, rgb(245 158 11 / 14%), rgb(99 102 241 / 12%));
+}
+
+.chatCelebrationBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: rgb(236 72 153 / 18%);
+  color: #ec4899;
+}
+
+.chatCelebrationCard.isAnniversary .chatCelebrationBadge {
+  background: rgb(245 158 11 / 20%);
+  color: #d97706;
+}
+
+.chatCelebrationText {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.chatCelebrationWishBtn {
+  width: fit-content;
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chatCelebrationWishBtn:hover {
+  border-color: var(--accent, #f04422);
+  color: var(--accent, #f04422);
+}
+
 @media (max-width: 760px) {
   .chatMessageRow {
     max-width: 90%;

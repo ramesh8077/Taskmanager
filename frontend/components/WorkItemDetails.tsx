@@ -23,6 +23,8 @@ interface WorkItem {
   createdBy: Pick<Person, "id" | "name" | "position"> | null;
   createdAt: string;
   department: string;
+  projectId?: number | null;
+  project?: { id: number; title: string; department?: string | null } | null;
   priority: string;
   rawPriority?: string;
   progress: number;
@@ -415,7 +417,12 @@ export default function WorkItemDetails({ item, assignableUsers, onClose }: Prop
       >
         <div className="work-items-dialog-header">
           <div>
-            <span className="work-items-id">{item.referenceId}</span>
+            <div className="mb-1.5 flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-500">
+                📁 {item.project?.title ? `Project: ${item.project.title}` : "Independent (No Project)"}
+              </span>
+              <span className="work-items-id">{item.referenceId}</span>
+            </div>
             <h2 id="work-item-detail-title">{item.title}</h2>
           </div>
           <button type="button" aria-label="Close details" onClick={onClose}>×</button>

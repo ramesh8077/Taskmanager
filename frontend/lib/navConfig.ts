@@ -20,8 +20,10 @@ const everyone: readonly Position[] = [...managers, ...leads, ...employees];
 
 export const navigationItems: readonly NavigationItem[] = [
   { label: "Overview", href: "/dashboard", icon: "D", allowedPositions: everyone, permission: "task:view:own" },
+  { label: "Attendance", href: "/dashboard/attendance", icon: "AT", allowedPositions: everyone, permission: "attendance:view:own" },
+  { label: "Team Attendance", href: "/dashboard/team-attendance", icon: "TA", allowedPositions: ["MANAGER", "SUB_MANAGER", "TEAM_LEAD"], permission: "attendance:view:team" },
   { label: "Meetings", href: "/dashboard/meetings", icon: "ME", allowedPositions: everyone, permission: "task:view:own" },
-  { label: "Projects", href: "/dashboard/projects", icon: "PR", allowedPositions: managers, permission: "project:view:own" },
+  { label: "Projects", href: "/dashboard/projects", icon: "PR", allowedPositions: everyone, permission: "task:view:own" },
   { label: "All Tasks", href: "/dashboard/all-tasks", icon: "T", allowedPositions: managers, permission: "task:view:any" },
   { label: "All Tickets", href: "/dashboard/all-tickets", icon: "K", allowedPositions: managers, permission: "ticket:view:any" },
   { label: "All Teams", href: "/dashboard/teams", icon: "G", allowedPositions: managers, permission: "user:view:any" },

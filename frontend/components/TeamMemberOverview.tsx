@@ -29,8 +29,24 @@ interface Task {
   createdAt: string;
   project?: { id: number; title: string };
 }
+interface AttendanceSummary {
+  month: string;
+  today?: { status: string; workMode: string; isCheckedIn: boolean; isOnBreak: boolean; label: string } | null;
+  attendanceRate: number;
+  attendedDays: number;
+  eligibleWorkingDays: number;
+  onTimeCheckIns: number;
+  attendedWithCheckIn: number;
+  presentCount: number;
+  lateCount: number;
+  leaveCount: number;
+  halfDayCount: number;
+  recentLeaves?: { id: number; leaveType: string; startDate: string; endDate: string; totalDays: number; status: string }[];
+}
+
 interface Overview {
   member: Member;
+  attendanceSummary?: AttendanceSummary | null;
   summary: { total: number; completed: number; inProgress: number; pending: number; overdue: number; completionRate: number };
   tasks: Task[];
   taskCount: number;
@@ -259,6 +275,58 @@ export default function TeamMemberOverview() {
                     {[["Total assigned", overview.summary.total], ["Completed", overview.summary.completed], ["In progress", overview.summary.inProgress], ["Pending", overview.summary.pending], ["Overdue", overview.summary.overdue]].map(([label, value]) =>
                       <div key={label} className="rounded-xl border t-border-subtle t-bg-card p-4"><p className="text-xs t-text-muted">{label}</p><p className="mt-1 text-2xl font-bold t-text-primary">{value}</p></div>)}
                   </div>
+                  {overview.attendanceSummary && (
+                    <div className="rounded-2xl border t-border-subtle t-bg-card p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-semibold t-text-primary">
+                            Attendance &amp; Punctuality ({overview.attendanceSummary.month})
+                          </h3>
+                          <p className="text-xs t-text-muted">Live status combined with monthly attendance consistency.</p>
+                        </div>
+                        {overview.attendanceSummary.today && (
+                          <span className="rounded-full border t-border-subtle px-2.5 py-1 text-xs font-semibold t-text-primary">
+                            Today: {overview.attendanceSummary.today.label}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                        <div className="rounded-lg border t-border-subtle px-3 py-2">
+                          <p className="text-[11px] t-text-muted">Attendance Rate</p>
+                          <p className="text-base font-bold t-text-primary">{overview.attendanceSummary.attendanceRate}%</p>
+                          <p className="text-[10px] t-text-muted">{overview.attendanceSummary.attendedDays}/{overview.attendanceSummary.eligibleWorkingDays} days</p>
+                        </div>
+                        <div className="rounded-lg border t-border-subtle px-3 py-2">
+                          <p className="text-[11px] t-text-muted">On-Time</p>
+                          <p className="text-base font-bold text-emerald-500">
+                            {overview.attendanceSummary.onTimeCheckIns}/{overview.attendanceSummary.attendedWithCheckIn}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border t-border-subtle px-3 py-2">
+                          <p className="text-[11px] t-text-muted">Present</p>
+                          <p className="text-base font-bold t-text-primary">{overview.attendanceSummary.presentCount}</p>
+                        </div>
+                        <div className="rounded-lg border t-border-subtle px-3 py-2">
+                          <p className="text-[11px] t-text-muted">Late</p>
+                          <p className="text-base font-bold text-amber-500">{overview.attendanceSummary.lateCount}</p>
+                        </div>
+                        <div className="rounded-lg border t-border-subtle px-3 py-2">
+                          <p className="text-[11px] t-text-muted">Leaves</p>
+                          <p className="text-base font-bold text-violet-500">{overview.attendanceSummary.leaveCount}</p>
+                        </div>
+                      </div>
+                      {overview.attendanceSummary.recentLeaves && overview.attendanceSummary.recentLeaves.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 text-[11px]">
+                          <span className="t-text-muted font-medium">Recent leaves:</span>
+                          {overview.attendanceSummary.recentLeaves.map((lv) => (
+                            <span key={lv.id} className="rounded border t-border-subtle px-2 py-0.5 t-text-secondary">
+                              {lv.leaveType} ({lv.startDate} → {lv.endDate}) · {lv.status}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="rounded-2xl border t-border-subtle t-bg-card p-4">
                     <div className="mb-3"><h3 className="font-semibold t-text-primary">Filter assigned tasks</h3><p className="text-xs t-text-muted">Date range means the date the task was created and assigned.</p></div>
                     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">

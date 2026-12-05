@@ -5,7 +5,7 @@ import API from "@/lib/axios";
 import { useAuth } from "@/context/AuthContext";
 import WorkItemDetails from "@/components/WorkItemDetails";
 
-type View = "tasks" | "tickets";
+type View = "active" | "tasks" | "tickets";
 type Status = "PENDING" | "IN_PROGRESS" | "DONE" | "OVERDUE" | "ALL";
 type SortBy = "referenceId" | "title" | "status" | "priority" | "deadline" | "assignedTo" | "createdBy" | "department" | "createdAt";
 type Position = "MANAGER" | "SUB_MANAGER" | "TEAM_LEAD" | "EMPLOYEE" | "INTERN";
@@ -47,6 +47,8 @@ export interface WorkItem {
   createdBy: Pick<PersonOption, "id" | "name" | "position"> | null;
   createdAt: string;
   department: string;
+  projectId?: number | null;
+  project?: { id: number; title: string; department?: string | null } | null;
   priority: string;
   rawPriority?: string;
   progress: number;
@@ -70,7 +72,7 @@ interface Result {
     overdue: number;
     all: number;
   };
-  viewCounts: { tasks: number; tickets: number };
+  viewCounts: { active?: number; tasks: number; tickets: number };
   filterOptions: {
     assignees: PersonOption[];
     creators: PersonOption[];
@@ -86,8 +88,8 @@ interface ApiResponse {
 }
 
 const initialFilters: Filters = {
-  view: "tasks",
-  status: "IN_PROGRESS",
+  view: "active",
+  status: "ALL",
   assigneePosition: [],
   department: [],
   priority: [],
@@ -101,6 +103,13 @@ const initialFilters: Filters = {
   sortBy: "createdAt",
   sortOrder: "DESC",
 };
+
+const activeStatusTabs: Array<{ value: Status; label: string; countKey: keyof Result["counts"] }> = [
+  { value: "ALL", label: "All Active", countKey: "all" },
+  { value: "IN_PROGRESS", label: "Processing", countKey: "inProgress" },
+  { value: "PENDING", label: "Pending", countKey: "pending" },
+  { value: "OVERDUE", label: "Overdue", countKey: "overdue" },
+];
 
 const statusTabs: Array<{ value: Status; label: string; countKey: keyof Result["counts"] }> = [
   { value: "IN_PROGRESS", label: "Processing", countKey: "inProgress" },
@@ -139,14 +148,21 @@ function readFilters(): Filters {
   const rawPage = Number(params.get("page"));
   const statusValues = statusTabs.map((tab) => tab.value);
   const sortByValues: SortBy[] = ["referenceId", "title", "status", "priority", "deadline", "assignedTo", "createdBy", "department", "createdAt"];
+  const rawView = params.get("view");
+  const resolvedView: View = rawView === "tasks" || rawView === "tickets" || rawView === "active"
+    ? rawView
+    : initialFilters.view;
+  const resolvedStatus = params.get("overdue") === "true"
+    ? "OVERDUE"
+    : statusValues.includes(params.get("status") as Status)
+      ? params.get("status") as Status
+      : resolvedView === "active"
+        ? "ALL"
+        : initialFilters.status;
   return {
     ...initialFilters,
-    view: params.get("view") === "tickets" ? "tickets" : "tasks",
-    status: params.get("overdue") === "true"
-      ? "OVERDUE"
-      : statusValues.includes(params.get("status") as Status)
-      ? params.get("status") as Status
-      : initialFilters.status,
+    view: resolvedView,
+    status: resolvedView === "active" && resolvedStatus === "DONE" ? "ALL" : resolvedStatus,
     assignedTo: Number(params.get("assignedTo")) > 0 ? Number(params.get("assignedTo")) : undefined,
     assigneePosition: parseList(params.get("assigneePosition"), ["MANAGER", "SUB_MANAGER", "TEAM_LEAD", "EMPLOYEE", "INTERN"]),
     createdBy: Number(params.get("createdBy")) > 0 ? Number(params.get("createdBy")) : undefined,
@@ -362,7 +378,7 @@ export default function WorkItemsTable({
     setAssigneeSearch("");
     setCreatorSearch("");
     updateFilters({
-      status: "IN_PROGRESS",
+      status: filtersRef.current.view === "active" ? "ALL" : "IN_PROGRESS",
       assignedTo: initialAssignedTo,
       assigneePosition: [],
       createdBy: undefined,
@@ -454,6 +470,10 @@ export default function WorkItemsTable({
     updateFilters({ sortBy, sortOrder });
   };
 
+  const visibleStatusTabs = filters.view === "active" ? activeStatusTabs : statusTabs;
+  const colCount = filters.view === "active" ? 11 : 10;
+  const viewNoun = filters.view === "active" ? "active items" : filters.view;
+
   return (
     <section className="work-items" aria-label="Tasks and tickets">
       <div className="work-items-toolbar">
@@ -461,9 +481,18 @@ export default function WorkItemsTable({
           <button
             type="button"
             role="tab"
+            aria-selected={filters.view === "active"}
+            className={filters.view === "active" ? "is-selected" : ""}
+            onClick={() => updateFilters({ view: "active", status: "ALL", page: 1, sortBy: "createdAt", sortOrder: "DESC" })}
+          >
+            Active Work <span>{result?.viewCounts.active ?? "—"}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={filters.view === "tasks"}
             className={filters.view === "tasks" ? "is-selected" : ""}
-            onClick={() => updateFilters({ view: "tasks", page: 1, sortBy: "createdAt", sortOrder: "DESC" })}
+            onClick={() => updateFilters({ view: "tasks", status: "ALL", page: 1, sortBy: "createdAt", sortOrder: "DESC" })}
           >
             Tasks <span>{result?.viewCounts.tasks ?? "—"}</span>
           </button>
@@ -472,60 +501,65 @@ export default function WorkItemsTable({
             role="tab"
             aria-selected={filters.view === "tickets"}
             className={filters.view === "tickets" ? "is-selected" : ""}
-            onClick={() => updateFilters({ view: "tickets", page: 1, sortBy: "createdAt", sortOrder: "DESC" })}
+            onClick={() => updateFilters({ view: "tickets", status: "ALL", page: 1, sortBy: "createdAt", sortOrder: "DESC" })}
           >
             Tickets <span>{result?.viewCounts.tickets ?? "—"}</span>
           </button>
         </div>}
-        <label className="work-items-search">
-          <span className="sr-only">Search</span>
-          <input
-            type="search"
-            value={filters.search}
-            placeholder={`Search by title, assignee, or ${filters.view === "tasks" ? "task" : "ticket"} ID…`}
-            onChange={(event) => updateFilters({ search: event.target.value }, true, true)}
-          />
-        </label>
+        <div className="work-items-toolbar-actions">
+          <label className="work-items-search">
+            <span className="sr-only">Search</span>
+            <input
+              type="search"
+              value={filters.search}
+              placeholder={filters.view === "active" ? "Search active tasks or tickets…" : `Search by title, assignee, or ${filters.view === "tasks" ? "task" : "ticket"} ID…`}
+              onChange={(event) => updateFilters({ search: event.target.value }, true, true)}
+            />
+          </label>
+          {showManagementFilters && !initialAssignedTo && (
+            <button
+              type="button"
+              className="work-items-filter-toggle"
+              aria-expanded={filtersExpanded}
+              onClick={() => setFiltersExpanded((expanded) => !expanded)}
+            >
+              <span aria-hidden="true">☷</span>
+              Filters
+              {advancedFilterCount > 0 && <span className="work-items-filter-count">{advancedFilterCount}</span>}
+              <span className="work-items-filter-chevron" aria-hidden="true">{filtersExpanded ? "⌃" : "⌄"}</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="work-items-status-tabs" role="tablist" aria-label="Filter by status">
-        {statusTabs.map((tab) => (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filters.status === tab.value}
-            className={`status-filter-${tab.value.toLowerCase()}${filters.status === tab.value ? " is-selected" : ""}`}
-            key={tab.value}
-            onClick={() => updateFilters({ status: tab.value })}
-          >
-            {tab.label} <span>{result?.counts[tab.countKey] ?? "—"}</span>
-          </button>
-        ))}
-      </div>
+      <div className="work-items-subbar">
+        <div className="work-items-status-tabs" role="tablist" aria-label="Filter by status">
+          {visibleStatusTabs.map((tab) => (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filters.status === tab.value}
+              className={`status-filter-${tab.value.toLowerCase()}${filters.status === tab.value ? " is-selected" : ""}`}
+              key={tab.value}
+              onClick={() => updateFilters({ status: tab.value })}
+            >
+              {tab.label} <span>{result?.counts[tab.countKey] ?? "—"}</span>
+            </button>
+          ))}
+        </div>
 
-      <div className="work-items-filter-controls">
-        {showManagementFilters && !initialAssignedTo ? (
-          <button
-            type="button"
-            className="work-items-filter-toggle"
-            aria-expanded={filtersExpanded}
-            onClick={() => setFiltersExpanded((expanded) => !expanded)}
-          >
-            <span aria-hidden="true">☷</span>
-            Filters
-            {advancedFilterCount > 0 && <span className="work-items-filter-count">{advancedFilterCount} active</span>}
-            <span className="work-items-filter-chevron" aria-hidden="true">{filtersExpanded ? "⌃" : "⌄"}</span>
-          </button>
-        ) : <span />}
-        <span className="work-items-sort-summary">
-          Sorted by <strong>{filters.sortBy === "referenceId" ? "ID" : filters.sortBy === "title" ? "title" : filters.sortBy === "status" ? "status" : filters.sortBy === "priority" ? "priority" : filters.sortBy === "deadline" ? filters.view === "tasks" ? "due date" : "deadline" : filters.sortBy === "assignedTo" ? "assignee" : filters.sortBy === "createdBy" ? "creator" : filters.sortBy === "department" ? "department" : "created date"}</strong>
+        <span className="work-items-sort-summary" aria-live="polite">
+          <strong>{loading ? "Updating…" : `${result?.total ?? 0} ${viewNoun}`}</strong>
+          {filters.view === "active" && " · Processing first → Pending"}
+          {" · "}
+          {filters.sortBy === "referenceId" ? "ID" : filters.sortBy === "title" ? "Title" : filters.sortBy === "status" ? "Status" : filters.sortBy === "priority" ? "Priority" : filters.sortBy === "deadline" ? filters.view === "tasks" ? "Due date" : "Deadline" : filters.sortBy === "assignedTo" ? "Assignee" : filters.sortBy === "createdBy" ? "Creator" : filters.sortBy === "department" ? "Department" : "Created"}
           {filters.sortBy === "createdAt"
-            ? filters.sortOrder === "DESC" ? " · newest first" : " · oldest first"
+            ? filters.sortOrder === "DESC" ? " (newest)" : " (oldest)"
             : filters.sortBy === "deadline"
-              ? filters.sortOrder === "ASC" ? " · soonest first" : " · latest first"
+              ? filters.sortOrder === "ASC" ? " (soonest)" : " (latest)"
               : filters.sortBy === "priority"
-                ? filters.sortOrder === "DESC" ? " · highest first" : " · lowest first"
-                : filters.sortOrder === "DESC" ? " · Z to A" : " · A to Z"}
+                ? filters.sortOrder === "DESC" ? " (highest)" : " (lowest)"
+                : filters.sortOrder === "DESC" ? " (Z–A)" : " (A–Z)"}
         </span>
       </div>
 
@@ -655,13 +689,8 @@ export default function WorkItemsTable({
         </div>
       )}
 
-      <div className="work-items-filter-summary">
-        <span aria-live="polite">
-          {loading
-            ? result ? "Updating list…" : `Loading ${filters.view}…`
-            : `${result?.total ?? 0} ${filters.view}`}
-        </span>
-        {chips.length > 0 && (
+      {chips.length > 0 && (
+        <div className="work-items-filter-summary">
           <div className="work-items-chips" aria-label="Active filters">
             {chips.map((chip, index) => (
               <button
@@ -674,9 +703,9 @@ export default function WorkItemsTable({
               </button>
             ))}
           </div>
-        )}
-        {chips.length > 0 && <button type="button" className="work-items-reset" onClick={clearFilters}>Reset all</button>}
-      </div>
+          <button type="button" className="work-items-reset" onClick={clearFilters}>Reset all</button>
+        </div>
+      )}
 
       {error ? (
         <div className="work-items-state work-items-error" role="alert">
@@ -689,8 +718,13 @@ export default function WorkItemsTable({
             <table className="work-items-table">
               <thead>
                 <tr>
+                  {filters.view === "active" && <th>Type</th>}
                   {(["referenceId", "title", "status"] as const).map((key) => {
-                    const label = key === "referenceId" ? filters.view === "tasks" ? "Task ID" : "Ticket ID" : key === "title" ? filters.view === "tasks" ? "Task" : "Ticket" : "Status";
+                    const label = key === "referenceId"
+                      ? filters.view === "tasks" ? "Task ID" : filters.view === "tickets" ? "Ticket ID" : "ID"
+                      : key === "title"
+                        ? filters.view === "tasks" ? "Task" : filters.view === "tickets" ? "Ticket" : "Work item"
+                        : "Status";
                     return <th key={key} aria-sort={filters.sortBy === key ? filters.sortOrder === "ASC" ? "ascending" : "descending" : "none"}>
                       <button type="button" aria-pressed={filters.sortBy === key} onClick={() => changeSort(key)}>
                         {label}{filters.sortBy === key ? (filters.sortOrder === "ASC" ? " ↑" : " ↓") : ""}
@@ -711,10 +745,10 @@ export default function WorkItemsTable({
                     <button
                       type="button"
                       aria-pressed={filters.sortBy === "deadline"}
-                      aria-label={`Sort by development period end date, ${filters.sortBy === "deadline" ? filters.sortOrder === "ASC" ? "earliest first" : "latest first" : "latest first"}`}
+                      aria-label={`Sort by deadline, ${filters.sortBy === "deadline" ? filters.sortOrder === "ASC" ? "earliest first" : "latest first" : "latest first"}`}
                       onClick={() => changeSort("deadline")}
                     >
-                      Development period{filters.sortBy === "deadline" ? (filters.sortOrder === "ASC" ? " ↑" : " ↓") : ""}
+                      Timeline / Due{filters.sortBy === "deadline" ? (filters.sortOrder === "ASC" ? " ↑" : " ↓") : ""}
                     </button>
                   </th>
                   {(["assignedTo", "createdBy", "department"] as const).map((key) => {
@@ -727,7 +761,7 @@ export default function WorkItemsTable({
                   })}
                   <th aria-sort={filters.sortBy === "createdAt" ? filters.sortOrder === "ASC" ? "ascending" : "descending" : "none"}>
                     <button type="button" aria-pressed={filters.sortBy === "createdAt"} onClick={() => changeSort("createdAt")}>
-                      Created date{filters.sortBy === "createdAt" ? (filters.sortOrder === "ASC" ? " ↑" : " ↓") : ""}
+                      Created{filters.sortBy === "createdAt" ? (filters.sortOrder === "ASC" ? " ↑" : " ↓") : ""}
                     </button>
                   </th>
                   <th>Details</th>
@@ -737,7 +771,7 @@ export default function WorkItemsTable({
                 {loading ? (
                   Array.from({ length: 6 }, (_, index) => (
                     <tr className="work-items-skeleton" key={index}>
-                      {Array.from({ length: 10 }, (_, cell) => <td key={cell}><span /></td>)}
+                      {Array.from({ length: colCount }, (_, cell) => <td key={cell}><span /></td>)}
                     </tr>
                   ))
                 ) : result?.data.length ? (
@@ -745,10 +779,29 @@ export default function WorkItemsTable({
                     const overdue = !!item.deadline &&
                       item.deadline.slice(0, 10) < localDateValue(new Date()) &&
                       item.status !== "DONE";
+                    const rowStatusClass = item.status === "IN_PROGRESS" || item.status === "IN_REVIEW"
+                      ? "is-processing-row"
+                      : item.status === "PENDING"
+                        ? "is-pending-row"
+                        : "";
                     return (
-                      <tr key={`${item.type}-${item.id}`}>
+                      <tr key={`${item.type}-${item.id}`} className={rowStatusClass}>
+                        {filters.view === "active" && (
+                          <td>
+                            <span className={`work-items-type type-${item.type}`}>
+                              {item.type === "task" ? "Task" : "Ticket"}
+                            </span>
+                          </td>
+                        )}
                         <td className="work-items-id">{item.referenceId}</td>
-                        <td className="work-items-title">{item.title}</td>
+                        <td className="work-items-title">
+                          <span>{item.title}</span>
+                          {item.project?.title && (
+                            <small className="block text-[10px] font-medium text-indigo-500">
+                              📁 {item.project.title}
+                            </small>
+                          )}
+                        </td>
                         <td><span className={`work-items-status status-${item.status.toLowerCase()}`}>{statusLabels[item.status] || item.status}</span></td>
                         <td><span className={`work-items-priority priority-${item.priority.toLowerCase()}`}>{priorityOptions.find((option) => option.value === item.priority)?.label || item.priority}</span></td>
                         <td className={overdue ? "is-overdue" : ""}>{item.startDate ? <><span>{formatDate(item.startDate)} – {formatDate(item.deadline)}</span><small className="block">{Math.floor((Date.parse(`${item.deadline?.slice(0, 10)}T00:00:00Z`) - Date.parse(`${item.startDate.slice(0, 10)}T00:00:00Z`)) / 86400000) + 1} days</small></> : formatDate(item.deadline)}</td>
@@ -776,11 +829,18 @@ export default function WorkItemsTable({
                   })
                 ) : (
                   <tr>
-                    <td colSpan={10}>
+                    <td colSpan={colCount}>
                       <div className="work-items-empty">
-                        <strong>{hasActiveFilters ? `No ${filters.view} match these filters` : `No ${filters.view} yet`}</strong>
-                        <span>{hasActiveFilters ? "Clear some filters to see more results." : "New work will appear here when it is created."}</span>
-                        {hasActiveFilters && <button type="button" onClick={clearFilters}>Clear filters</button>}
+                        <strong>{hasActiveFilters ? `No ${viewNoun} match these filters` : `No ${viewNoun} right now`}</strong>
+                        <span>{hasActiveFilters ? "Try showing all statuses or clearing filters." : "All pending and in-progress work will appear here."}</span>
+                        <div className="flex flex-wrap justify-center gap-2">
+                          {hasActiveFilters && <button type="button" onClick={() => updateFilters({ status: "ALL", assigneePosition: [], department: [], priority: [], assignedTo: initialAssignedTo, createdBy: undefined, deadlineFrom: "", deadlineTo: "", createdFrom: "", createdTo: "", search: "" })}>Show All ({filters.view === "active" ? "Processing + Pending" : filters.view})</button>}
+                          {!fixedView && filters.view !== "active" && (result?.viewCounts.active ?? 0) > 0 && (
+                            <button type="button" onClick={() => updateFilters({ view: "active", status: "ALL" })}>
+                              View Active Work ({result?.viewCounts.active})
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </td>
                   </tr>
@@ -789,7 +849,7 @@ export default function WorkItemsTable({
             </table>
           </div>
 
-          <div className="work-items-mobile-list" aria-label={`${filters.view} list`}>
+          <div className="work-items-mobile-list" aria-label={`${viewNoun} list`}>
             {loading ? (
               Array.from({ length: 4 }, (_, index) => <div className="work-items-mobile-card work-items-mobile-skeleton" key={index}><span /><span /><span /></div>)
             ) : result?.data.length ? (
@@ -800,10 +860,22 @@ export default function WorkItemsTable({
                 return (
                   <article className="work-items-mobile-card" key={`${item.type}-${item.id}`}>
                     <div className="work-items-mobile-card-heading">
-                      <span className="work-items-id">{item.referenceId}</span>
+                      <div className="flex items-center gap-1.5">
+                        {filters.view === "active" && (
+                          <span className={`work-items-type type-${item.type}`}>
+                            {item.type === "task" ? "Task" : "Ticket"}
+                          </span>
+                        )}
+                        <span className="work-items-id">{item.referenceId}</span>
+                      </div>
                       <span className={`work-items-status status-${item.status.toLowerCase()}`}>{statusLabels[item.status] || item.status}</span>
                     </div>
                     <h3>{item.title}</h3>
+                    {item.project?.title && (
+                      <p className="text-[11px] font-medium text-indigo-500 mb-1">
+                        📁 {item.project.title}
+                      </p>
+                    )}
                     <div className="work-items-mobile-badges">
                       <span className={`work-items-priority priority-${item.priority.toLowerCase()}`}>
                         {priorityOptions.find((option) => option.value === item.priority)?.label || item.priority}
@@ -831,7 +903,7 @@ export default function WorkItemsTable({
               })
             ) : (
               <div className="work-items-mobile-card work-items-empty">
-                <strong>{hasActiveFilters ? `No ${filters.view} match these filters` : `No ${filters.view} yet`}</strong>
+                <strong>{hasActiveFilters ? `No ${viewNoun} match these filters` : `No ${viewNoun} right now`}</strong>
                 <span>{hasActiveFilters ? "Clear some filters to see more results." : "New work will appear here when it is created."}</span>
                 {hasActiveFilters && <button type="button" onClick={clearFilters}>Clear filters</button>}
               </div>

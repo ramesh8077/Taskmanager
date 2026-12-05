@@ -14,6 +14,8 @@ import WorkspaceReports from "@/components/WorkspaceReports";
 import WorkspaceSettings from "@/components/WorkspaceSettings";
 import WorkspaceProfile from "@/components/WorkspaceProfile";
 import ProjectsDirectory from "@/components/ProjectsDirectory";
+import AttendanceWorkspace from "@/components/AttendanceWorkspace";
+import TeamAttendanceWorkspace from "@/components/TeamAttendanceWorkspace";
 
 export default function DashboardSectionPage() {
   const { user } = useAuth();
@@ -73,6 +75,10 @@ export default function DashboardSectionPage() {
             </>
           ) : item.href === "/dashboard/deadline-requests" ? (
             <DeadlineRequests />
+          ) : item.href === "/dashboard/attendance" ? (
+            <AttendanceWorkspace />
+          ) : item.href === "/dashboard/team-attendance" ? (
+            <TeamAttendanceWorkspace />
           ) : (
             <>
               <h1 className="dashboard-page-title">{item.label}</h1>

@@ -43,6 +43,20 @@ module.exports = (sequelize) => {
         allowNull: true,
         comment: "Department that owns this project; null is reserved for legacy or unscoped projects.",
       },
+      clientName: {
+        type: DataTypes.STRING(150),
+        allowNull: true,
+      },
+      isBillable: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true,
+      },
+      defaultHourlyRate: {
+        type: DataTypes.DECIMAL(10, 2),
+        allowNull: false,
+        defaultValue: 0.0,
+      },
       createdBy: {
         type: DataTypes.INTEGER,
         allowNull: false,

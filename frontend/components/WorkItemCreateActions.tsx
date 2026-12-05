@@ -17,6 +17,18 @@ interface MemberOption {
   name: string;
   department: string;
   position: string;
+  attendanceToday?: {
+    status: string;
+    workMode: string;
+    isCheckedIn: boolean;
+    isOnBreak: boolean;
+    label: string;
+  } | null;
+}
+
+interface AssignmentCheck {
+  today: { label: string; status: string } | null;
+  warnings: string[];
 }
 
 interface ApiEnvelope<T> {
@@ -72,6 +84,8 @@ export default function WorkItemCreateActions({
   const [taskProjectId, setTaskProjectId] = useState("");
   const [ticketStartDate, setTicketStartDate] = useState("");
   const [ticketEndDate, setTicketEndDate] = useState("");
+  const [ticketAssigneeId, setTicketAssigneeId] = useState<number | null>(null);
+  const [assignmentCheck, setAssignmentCheck] = useState<AssignmentCheck | null>(null);
   const [ticketScreenshot, setTicketScreenshot] = useState<File | null>(null);
   const [ticketScreenshotPreview, setTicketScreenshotPreview] = useState("");
   const [ticketCreatedId, setTicketCreatedId] = useState<number | null>(null);
@@ -81,12 +95,15 @@ export default function WorkItemCreateActions({
 
   useEffect(() => {
     if (!ticketScreenshot) {
-      setTicketScreenshotPreview("");
-      return;
+      const clearTimer = window.setTimeout(() => setTicketScreenshotPreview(""), 0);
+      return () => window.clearTimeout(clearTimer);
     }
     const url = URL.createObjectURL(ticketScreenshot);
-    setTicketScreenshotPreview(url);
-    return () => URL.revokeObjectURL(url);
+    const setTimer = window.setTimeout(() => setTicketScreenshotPreview(url), 0);
+    return () => {
+      window.clearTimeout(setTimer);
+      URL.revokeObjectURL(url);
+    };
   }, [ticketScreenshot]);
 
   const selectedTaskAssignee = members.find((member) => member.id === taskAssigneeId);
@@ -119,46 +136,79 @@ export default function WorkItemCreateActions({
     const loadProjects = dialog === "task";
     const loadMembers = dialog === "task" ? canAssignTasks : canAssignTickets;
 
-    if (loadProjects) {
-      setLoadingProjects(true);
-      setProjectLoadError(false);
-      void API.get<ApiEnvelope<{ projects: ProjectOption[] }>>("/projects")
-        .then((response) => {
-          if (active) setProjects(response.data.data.projects || []);
-        })
-        .catch(() => {
-          if (active) setProjectLoadError(true);
-        })
-        .finally(() => {
-          if (active) setLoadingProjects(false);
-        });
-    } else {
-      setLoadingProjects(false);
-    }
+    const timer = window.setTimeout(() => {
+      if (!active) return;
+      if (loadProjects) {
+        setLoadingProjects(true);
+        setProjectLoadError(false);
+        void API.get<ApiEnvelope<{ projects: ProjectOption[] }>>("/projects")
+          .then((response) => {
+            if (active) setProjects(response.data.data.projects || []);
+          })
+          .catch(() => {
+            if (active) setProjectLoadError(true);
+          })
+          .finally(() => {
+            if (active) setLoadingProjects(false);
+          });
+      } else {
+        setLoadingProjects(false);
+      }
 
-    if (loadMembers) {
-      setLoadingMembers(true);
-      setMemberLoadError(false);
-      void API.get<ApiEnvelope<{ members: MemberOption[] }>>(dialog === "ticket" ? "/users/members?for=ticket" : "/users/members")
-        .then((response) => {
-          if (active) setMembers(response.data.data.members || []);
-        })
-        .catch(() => {
-          if (active) setMemberLoadError(true);
-        })
-        .finally(() => {
-          if (active) setLoadingMembers(false);
-        });
-    } else {
-      setMembers([]);
-      setLoadingMembers(false);
-      setMemberLoadError(false);
-    }
+      if (loadMembers) {
+        setLoadingMembers(true);
+        setMemberLoadError(false);
+        void API.get<ApiEnvelope<{ members: MemberOption[] }>>(dialog === "ticket" ? "/users/members?for=ticket" : "/users/members")
+          .then((response) => {
+            if (active) setMembers(response.data.data.members || []);
+          })
+          .catch(() => {
+            if (active) setMemberLoadError(true);
+          })
+          .finally(() => {
+            if (active) setLoadingMembers(false);
+          });
+      } else {
+        setMembers([]);
+        setLoadingMembers(false);
+        setMemberLoadError(false);
+      }
+    }, 0);
 
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
   }, [dialog, canAssignTasks, canAssignTickets]);
+
+  useEffect(() => {
+    if (dialog !== "task" && dialog !== "ticket") return;
+    const targetUserId = dialog === "task" ? (taskAssigneeId ?? user?.id ?? null) : ticketAssigneeId;
+    const targetDate = dialog === "task" ? taskEndDate : ticketEndDate;
+    if (!targetUserId) {
+      const t = window.setTimeout(() => setAssignmentCheck(null), 0);
+      return () => window.clearTimeout(t);
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void API.get<ApiEnvelope<AssignmentCheck>>("/attendance/assignment-check", {
+        params: {
+          userId: targetUserId,
+          ...(targetDate ? { date: targetDate } : {}),
+        },
+      })
+        .then((res) => {
+          if (active) setAssignmentCheck(res.data.data);
+        })
+        .catch(() => {
+          if (active) setAssignmentCheck(null);
+        });
+    }, 120);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [dialog, taskAssigneeId, taskEndDate, ticketAssigneeId, ticketEndDate, user?.id]);
 
   async function submitProject(formData: FormData) {
     setError("");
@@ -167,6 +217,8 @@ export default function WorkItemCreateActions({
       await API.post("/projects", {
         title: String(formData.get("title") || ""),
         description: String(formData.get("description") || ""),
+        clientName: String(formData.get("clientName") || "").trim() || undefined,
+        defaultHourlyRate: Number(formData.get("defaultHourlyRate") || 0),
         ...(user?.position === "MANAGER"
           ? { department: String(formData.get("department") || "") }
           : {}),
@@ -323,6 +375,16 @@ export default function WorkItemCreateActions({
                   Description
                   <textarea name="description" rows={4} maxLength={10000} required />
                 </label>
+                <div className="work-item-dialog-grid">
+                  <label>
+                    Client Name (optional)
+                    <input name="clientName" maxLength={150} placeholder="e.g. Acme Corp" />
+                  </label>
+                  <label>
+                    Default Hourly Rate (₹)
+                    <input name="defaultHourlyRate" type="number" min={0} defaultValue={0} />
+                  </label>
+                </div>
                 {user?.position === "MANAGER" && (
                   <label>
                     Department
@@ -372,7 +434,17 @@ export default function WorkItemCreateActions({
                   <textarea name="description" rows={4} maxLength={10000} />
                 </label>
                 <div className="work-item-dialog-grid">
-                  {user?.position === "MANAGER" && (
+                  <div className="work-item-dialog-grid">
+                  <label>
+                    Client Name (optional)
+                    <input name="clientName" maxLength={150} placeholder="e.g. Acme Corp" />
+                  </label>
+                  <label>
+                    Default Hourly Rate (₹)
+                    <input name="defaultHourlyRate" type="number" min={0} defaultValue={0} />
+                  </label>
+                </div>
+                {user?.position === "MANAGER" && (
                     <label>
                       Department
                       <select name="department" required defaultValue="">
@@ -394,12 +466,17 @@ export default function WorkItemCreateActions({
                   {can(user, "ticket:assign") && (
                     <label>
                       Assign to
-                      <select name="assignedTo" defaultValue="">
+                      <select
+                        name="assignedTo"
+                        value={ticketAssigneeId ?? ""}
+                        onChange={(event) => setTicketAssigneeId(event.target.value ? Number(event.target.value) : null)}
+                      >
                         <option value="">Unassigned</option>
                         {loadingMembers && <option disabled>Loading team members…</option>}
                         {members.map((member) => (
                           <option key={member.id} value={member.id}>
                             {member.name} · {member.department} · {member.position.replaceAll("_", " ")}
+                            {member.attendanceToday ? ` (${member.attendanceToday.label})` : ""}
                           </option>
                         ))}
                       </select>
@@ -410,6 +487,16 @@ export default function WorkItemCreateActions({
                       <label>From date (optional)<input name="startDate" type="date" value={ticketStartDate} max={ticketEndDate || undefined} onChange={(event) => setTicketStartDate(event.target.value)} /></label>
                       <label>To date / deadline (optional)<input name="deadline" type="date" value={ticketEndDate} min={ticketStartDate || undefined} onChange={(event) => setTicketEndDate(event.target.value)} /></label>
                       {durationDays(ticketStartDate, ticketEndDate) > 0 && <p className="work-item-dialog-hint">Estimated development period: {durationDays(ticketStartDate, ticketEndDate)} calendar days</p>}
+                    </div>
+                  )}
+                  {assignmentCheck && (assignmentCheck.warnings.length > 0 || assignmentCheck.today) && (
+                    <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs">
+                      {assignmentCheck.today && (
+                        <p className="font-medium t-text-primary">Today: {assignmentCheck.today.label}</p>
+                      )}
+                      {assignmentCheck.warnings.map((w) => (
+                        <p key={w} className="text-amber-600 dark:text-amber-300">⚠ {w}</p>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -465,6 +552,7 @@ export default function WorkItemCreateActions({
                       {(can(user, "task:assign") ? members : []).map((member) => (
                         <option key={member.id} value={member.id}>
                           {member.name} · {member.department} · {member.position.replaceAll("_", " ")}
+                          {member.attendanceToday ? ` (${member.attendanceToday.label})` : ""}
                         </option>
                       ))}
                     </select>
@@ -481,6 +569,16 @@ export default function WorkItemCreateActions({
                     <label>To date / deadline (required)<input name="dueDate" type="date" required min={taskStartDate || undefined} value={taskEndDate} onChange={(event) => setTaskEndDate(event.target.value)} /></label>
                     {durationDays(taskStartDate, taskEndDate) > 0 && <p className="work-item-dialog-hint">Estimated development period: {durationDays(taskStartDate, taskEndDate)} calendar days</p>}
                   </div>
+                  {assignmentCheck && (assignmentCheck.warnings.length > 0 || assignmentCheck.today) && (
+                    <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs">
+                      {assignmentCheck.today && (
+                        <p className="font-medium t-text-primary">Today: {assignmentCheck.today.label}</p>
+                      )}
+                      {assignmentCheck.warnings.map((w) => (
+                        <p key={w} className="text-amber-600 dark:text-amber-300">⚠ {w}</p>
+                      ))}
+                    </div>
+                  )}
                   <label>
                     Priority (default: Medium)
                     <select name="priority" defaultValue="Medium">

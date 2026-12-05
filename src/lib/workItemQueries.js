@@ -233,6 +233,14 @@ function normalizeWorkItem(item, view) {
       : null,
     createdAt: raw.createdAt,
     department: raw.department,
+    projectId: raw.projectId ? Number(raw.projectId) : null,
+    project: raw.project
+      ? {
+          id: Number(raw.project.id),
+          title: raw.project.title,
+          department: raw.project.department || null,
+        }
+      : null,
     priority: getPriorityGroup(raw.priority, view) || raw.priority,
     rawPriority: raw.priority,
     progress: Number(raw.progress) || 0,

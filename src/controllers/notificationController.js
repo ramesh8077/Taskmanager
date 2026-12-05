@@ -1,5 +1,24 @@
+const { Op } = require("sequelize");
 const db = require("../models");
 const { vapidPublicKey } = require("../lib/pushNotifications");
+
+async function markChatNotificationsReadForUser(userId) {
+  if (!userId || !db.Notification?.update) return 0;
+  const [updated] = await db.Notification.update(
+    { readAt: new Date() },
+    {
+      where: {
+        userId,
+        readAt: null,
+        [Op.or]: [
+          { type: { [Op.in]: ["team_chat", "chat_mention"] } },
+          { link: { [Op.like]: "/dashboard/chat%" } },
+        ],
+      },
+    }
+  );
+  return Number(updated || 0);
+}
 
 function getPushPublicKey(req, res) {
   const publicKey = vapidPublicKey();
@@ -98,9 +117,25 @@ async function markNotificationRead(req, res) {
   }
 }
 
+async function markChatNotificationsRead(req, res) {
+  try {
+    const updatedCount = await markChatNotificationsReadForUser(req.user.id);
+    return res.status(200).json({
+      success: true,
+      message: "Chat notifications marked as read.",
+      data: { updatedCount },
+    });
+  } catch (error) {
+    console.error("❌ Mark Chat Notifications Read Error:", error);
+    return res.status(500).json({ success: false, message: "Unable to mark chat notifications as read." });
+  }
+}
+
 module.exports = {
   listNotifications,
   markNotificationRead,
+  markChatNotificationsRead,
+  markChatNotificationsReadForUser,
   getPushPublicKey,
   savePushSubscription,
   deletePushSubscription,

@@ -19,12 +19,21 @@ interface Member {
   joinedAt: string;
   lastActivityAt: string | null;
   reportsTo?: { id: number; name: string; position: string } | null;
+  attendanceToday?: {
+    status: string;
+    workMode: string;
+    isCheckedIn: boolean;
+    isOnBreak: boolean;
+    label: string;
+  } | null;
 }
 
 interface Team {
   department: string;
   memberCount: number;
   activeMemberCount: number;
+  presentTodayCount?: number;
+  onLeaveTodayCount?: number;
   openTasks: number;
   completedTasks: number;
   leads: { id: number; name: string; position: string }[];
@@ -39,6 +48,20 @@ interface DirectoryResponse {
 function dateLabel(value: string | null) {
   if (!value) return "Never";
   return new Date(value).toLocaleDateString();
+}
+
+function presenceTone(attendanceToday?: Member["attendanceToday"]) {
+  if (!attendanceToday) return "border t-border-subtle t-text-muted";
+  if (attendanceToday.isOnBreak || attendanceToday.status === "LATE") {
+    return "border border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300";
+  }
+  if (attendanceToday.isCheckedIn || attendanceToday.status === "PRESENT") {
+    return "border border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300";
+  }
+  if (attendanceToday.status === "LEAVE" || attendanceToday.status === "HALF_DAY") {
+    return "border border-violet-500/35 bg-violet-500/10 text-violet-600 dark:text-violet-300";
+  }
+  return "border t-border-subtle t-text-muted";
 }
 
 export default function DashboardDirectory({ mode }: { mode: "teams" | "members" }) {
@@ -104,6 +127,10 @@ export default function DashboardDirectory({ mode }: { mode: "teams" | "members"
 
   const title = mode === "teams" ? "All Teams" : "Members";
   const total = mode === "teams" ? teams.length : members.length;
+  const presentTodayTotal = members.filter(
+    (m) => m.attendanceToday?.isCheckedIn || m.attendanceToday?.status === "PRESENT" || m.attendanceToday?.status === "LATE",
+  ).length;
+  const onLeaveTodayTotal = members.filter((m) => m.attendanceToday?.status === "LEAVE").length;
 
   return (
     <div className="space-y-5">
@@ -118,8 +145,13 @@ export default function DashboardDirectory({ mode }: { mode: "teams" | "members"
         </label>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        {[{ label: "Departments", value: teams.length }, { label: "Members", value: members.length }, { label: "Active members", value: members.filter((member) => member.isActive && member.status === "ACTIVE").length }].map((stat) => (
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {[
+          { label: "Departments", value: teams.length },
+          { label: "Members", value: members.length },
+          { label: "Active members", value: members.filter((member) => member.isActive && member.status === "ACTIVE").length },
+          { label: "Today (Present / Leave)", value: `${presentTodayTotal} / ${onLeaveTodayTotal}` },
+        ].map((stat) => (
           <div key={stat.label} className="rounded-xl border t-border-subtle t-bg-card p-4">
             <p className="text-xs t-text-muted">{stat.label}</p><p className="mt-1 text-2xl font-bold t-text-primary">{loading ? "—" : stat.value}</p>
           </div>
@@ -129,23 +161,28 @@ export default function DashboardDirectory({ mode }: { mode: "teams" | "members"
       {error && <div className="rounded-xl border border-red-500/30 p-4 text-sm text-red-500" role="alert">{error} <button className="ml-2 underline" type="button" onClick={() => window.location.reload()}>Retry</button></div>}
       {loading ? <p className="p-6 text-sm t-text-muted" role="status">Loading {title.toLowerCase()}…</p> : mode === "teams" ? (
         <div className="overflow-x-auto rounded-xl border t-border-subtle t-bg-card">
-          <table className="w-full min-w-[760px] text-left text-sm">
-            <thead className="border-b t-border-subtle text-xs uppercase t-text-muted"><tr>{["Department", "Members", "Team leads", "Open tasks", "Completed tasks"].map((label) => <th className="px-4 py-3 font-semibold" key={label}>{label}</th>)}</tr></thead>
+          <table className="w-full min-w-[820px] text-left text-sm">
+            <thead className="border-b t-border-subtle text-xs uppercase t-text-muted"><tr>{["Department", "Members", "Today presence", "Team leads", "Open tasks", "Completed tasks"].map((label) => <th className="px-4 py-3 font-semibold" key={label}>{label}</th>)}</tr></thead>
             <tbody className="divide-y t-border-subtle">
               {filteredTeams.map((team) => <tr key={team.department} className="t-text-primary">
                 <td className="px-4 py-4 font-semibold">{team.department}</td>
                 <td className="px-4 py-4">{team.activeMemberCount} active <span className="t-text-muted">/ {team.memberCount} total</span></td>
+                <td className="px-4 py-4 text-xs">
+                  <span className="font-semibold text-emerald-500">{team.presentTodayCount ?? 0} in</span>
+                  <span className="mx-1 t-text-muted">·</span>
+                  <span className="text-violet-500">{team.onLeaveTodayCount ?? 0} leave</span>
+                </td>
                 <td className="px-4 py-4">{team.leads.length ? team.leads.map((lead) => <span className="mr-2 inline-block" key={lead.id}>{lead.name}</span>) : <span className="t-text-muted">No active lead</span>}</td>
                 <td className="px-4 py-4">{team.openTasks}</td><td className="px-4 py-4">{team.completedTasks}</td>
               </tr>)}
-              {!filteredTeams.length && <tr><td className="px-4 py-8 text-center t-text-muted" colSpan={5}>No departments match this search.</td></tr>}
+              {!filteredTeams.length && <tr><td className="px-4 py-8 text-center t-text-muted" colSpan={6}>No departments match this search.</td></tr>}
             </tbody>
           </table>
         </div>
       ) : (
         <div className="overflow-x-auto rounded-xl border t-border-subtle t-bg-card">
-          <table className="w-full min-w-[980px] text-left text-sm">
-            <thead className="border-b t-border-subtle text-xs uppercase t-text-muted"><tr>{["Member", "Employee ID", "Department", "Position", "Reports to", "Deadline permission", "Status", "Last activity", ""].map((label) => <th className="px-4 py-3 font-semibold" key={label || "open"}>{label}</th>)}</tr></thead>
+          <table className="w-full min-w-[1060px] text-left text-sm">
+            <thead className="border-b t-border-subtle text-xs uppercase t-text-muted"><tr>{["Member", "Employee ID", "Department", "Position", "Reports to", "Today", "Deadline permission", "Status", "Last activity", ""].map((label) => <th className="px-4 py-3 font-semibold" key={label || "open"}>{label}</th>)}</tr></thead>
             <tbody className="divide-y t-border-subtle">
               {filteredMembers.map((member) => {
                 const isSelf = Number(user?.id) === Number(member.id);
@@ -154,6 +191,11 @@ export default function DashboardDirectory({ mode }: { mode: "teams" | "members"
                   <td className="px-4 py-4"><span className="block font-semibold">{member.name}</span><span className="text-xs t-text-muted">{member.email}</span></td>
                   <td className="px-4 py-4">{member.employeeId}</td><td className="px-4 py-4">{member.department}</td><td className="px-4 py-4">{member.position.replaceAll("_", " ")}</td>
                   <td className="px-4 py-4">{member.reportsTo?.name || "—"}</td>
+                  <td className="px-4 py-4">
+                    <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${presenceTone(member.attendanceToday)}`}>
+                      {member.attendanceToday?.label || "—"}
+                    </span>
+                  </td>
                   <td className="px-4 py-4">
                     {isMemberManager ? (
                       <span className="inline-flex rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-600 dark:text-emerald-300">Always allowed</span>
@@ -176,7 +218,7 @@ export default function DashboardDirectory({ mode }: { mode: "teams" | "members"
                   <td className="px-4 py-4">{dateLabel(member.lastActivityAt)}</td><td className="px-4 py-4"><Link className="font-semibold text-indigo-500 hover:underline" href={`/dashboard/members/${member.id}`}>View</Link></td>
                 </tr>;
               })}
-              {!filteredMembers.length && <tr><td className="px-4 py-8 text-center t-text-muted" colSpan={9}>No members match this search.</td></tr>}
+              {!filteredMembers.length && <tr><td className="px-4 py-8 text-center t-text-muted" colSpan={10}>No members match this search.</td></tr>}
             </tbody>
           </table>
         </div>

@@ -757,6 +757,7 @@ export default function AiAssistantWidget() {
           <button
             type="button"
             className="ai-fab-launcher"
+            title="FlipPro TaskManager AI Bot (Voice & Text)"
             aria-label="Open FlipPro TaskManager AI Bot (Voice & Text)"
             aria-expanded={open}
             onClick={() => setOpen(true)}

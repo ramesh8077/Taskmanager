@@ -29,6 +29,18 @@ const PUSH_NOTIFICATION_TYPES = new Set([
   "MEETING_CANCELLED",
   "team_chat",
   "chat_mention",
+  "attendance_request",
+  "attendance_reviewed",
+  "leave_request",
+  "leave_reviewed",
+  "missed_checkout_reminder",
+  "hr_daily_digest",
+  "late_arrival",
+  "shift_changed",
+  "pending_leave_reminder",
+  "attendance_security_flag",
+  "timesheet_submitted",
+  "timesheet_reviewed",
 ]);
 
 function shouldSendPushForNotification(type) {

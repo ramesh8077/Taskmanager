@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import API from "@/lib/axios";
 import { useAuth } from "@/context/AuthContext";
@@ -37,9 +37,18 @@ function dateLabel(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
+function isChatNotification(notification: NotificationItem) {
+  return (
+    notification.type === "team_chat" ||
+    notification.type === "chat_mention" ||
+    Boolean(notification.link?.startsWith("/dashboard/chat"))
+  );
+}
+
 export default function NotificationCenter() {
   const { user } = useAuth();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const notificationsRef = useRef<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [open, setOpen] = useState(false);
   const [pushSupported, setPushSupported] = useState(false);
@@ -60,24 +69,60 @@ export default function NotificationCenter() {
 
   useEffect(() => {
     if (!user) return;
-    void loadNotifications();
+    const initTimer = window.setTimeout(() => {
+      void loadNotifications();
+    }, 0);
     const timer = window.setInterval(() => void loadNotifications(), 30000);
     const onNewNotification = (event: Event) => {
       const notification = (event as CustomEvent<NotificationItem>).detail;
       if (!notification) return;
-      setNotifications((current) => [notification, ...current.filter((item) => item.id !== notification.id)].slice(0, 50));
-      if (!notification.readAt) setUnreadCount((count) => count + 1);
+      const viewingChat =
+        typeof window !== "undefined" &&
+        window.location.pathname.startsWith("/dashboard/chat") &&
+        document.visibilityState === "visible" &&
+        isChatNotification(notification);
+      const effectiveNotification = viewingChat
+        ? { ...notification, readAt: notification.readAt || new Date().toISOString() }
+        : notification;
+      if (viewingChat && !notification.readAt) {
+        void API.patch(`/users/notifications/${notification.id}/read`).catch(() => {});
+      }
+      setNotifications((current) => [effectiveNotification, ...current.filter((item) => item.id !== effectiveNotification.id)].slice(0, 50));
+      if (!effectiveNotification.readAt) setUnreadCount((count) => count + 1);
+    };
+    const onChatRead = () => {
+      const nowIso = new Date().toISOString();
+      const unreadChatCount = notificationsRef.current.filter(
+        (item) => !item.readAt && isChatNotification(item)
+      ).length;
+      if (unreadChatCount > 0) {
+        setUnreadCount((count) => Math.max(0, count - unreadChatCount));
+      }
+      setNotifications((current) =>
+        current.map((item) => (!item.readAt && isChatNotification(item) ? { ...item, readAt: nowIso } : item))
+      );
+      void loadNotifications();
     };
     window.addEventListener("taskmanager:notification", onNewNotification);
+    window.addEventListener("taskmanager:notifications-chat-read", onChatRead);
 
     return () => {
+      window.clearTimeout(initTimer);
       window.clearInterval(timer);
       window.removeEventListener("taskmanager:notification", onNewNotification);
+      window.removeEventListener("taskmanager:notifications-chat-read", onChatRead);
     };
-  }, [loadNotifications, user?.id]);
+  }, [loadNotifications, user]);
 
   useEffect(() => {
-    setMeetingSoundEnabled(isMeetingNotificationSoundEnabled());
+    notificationsRef.current = notifications;
+  }, [notifications]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setMeetingSoundEnabled(isMeetingNotificationSoundEnabled());
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [user?.id]);
 
   useEffect(() => {
@@ -96,8 +141,10 @@ export default function NotificationCenter() {
       "serviceWorker" in navigator &&
       "PushManager" in window &&
       "Notification" in window;
-    setPushSupported(supported);
-    if (!supported || !user) return;
+    const timer = window.setTimeout(() => {
+      setPushSupported(supported);
+    }, 0);
+    if (!supported || !user) return () => window.clearTimeout(timer);
     void navigator.serviceWorker.getRegistration("/sw.js")
       .then((registration) => registration?.pushManager.getSubscription())
       .then(async (subscription) => {
@@ -107,7 +154,8 @@ export default function NotificationCenter() {
         }
       })
       .catch(() => setPushEnabled(false));
-  }, [user?.id]);
+    return () => window.clearTimeout(timer);
+  }, [user]);
 
   const enablePush = async () => {
     setPushError("");

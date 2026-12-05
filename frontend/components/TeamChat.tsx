@@ -329,6 +329,7 @@ export default function TeamChat() {
           deliveredIds: unseenIds,
           seenIds: unseenIds,
         });
+        window.dispatchEvent(new CustomEvent("taskmanager:notifications-chat-read"));
       } catch {
         for (const id of unseenIds) markedSeenIdsRef.current.delete(id);
       }
@@ -530,6 +531,7 @@ export default function TeamChat() {
         setMembers(memberResponse.data.data.members || []);
         latestIdRef.current = loaded.length ? loaded[loaded.length - 1].id : 0;
         oldestIdRef.current = loaded.length ? loaded[0].id : 0;
+        window.dispatchEvent(new CustomEvent("taskmanager:notifications-chat-read"));
         void markVisibleMessagesAsSeen(loaded);
       })
       .catch(() => {
@@ -1317,10 +1319,13 @@ export default function TeamChat() {
               const item = entry.message;
               const isOwn = item.userId === user?.id;
               const isDeleted = isMessageDeleted(item);
+              const isCelebration = !isDeleted && item.messageType === "celebration";
+              const isAnniversary = isCelebration && item.message.includes("Work Anniversary");
               const isEditingThis = editingId === item.id;
               const canEdit =
                 isOwn &&
                 !isDeleted &&
+                !isCelebration &&
                 isWithinMessageWindow(item.createdAt, EDIT_MESSAGE_WINDOW_MS, nowMs);
               const isHighlighted = highlightedId === item.id;
               const attachments = isDeleted ? [] : item.attachments || [];
@@ -1400,6 +1405,33 @@ export default function TeamChat() {
                             {savingEdit ? "Saving..." : "Save"}
                           </button>
                         </div>
+                      </div>
+                    ) : isCelebration ? (
+                      <div className={`${styles.chatCelebrationCard} ${isAnniversary ? styles.isAnniversary : ""}`}>
+                        <span className={styles.chatCelebrationBadge}>
+                          {isAnniversary ? "🏆 Work Anniversary" : "🎂 Birthday Celebration"}
+                        </span>
+                        <p className={styles.chatCelebrationText}>
+                          {renderMessageText(item.message, members)}
+                        </p>
+                        {!isOwn && (
+                          <button
+                            type="button"
+                            className={styles.chatCelebrationWishBtn}
+                            onClick={() => {
+                              const firstName = item.author?.name || "Team";
+                              setReplyTarget(item);
+                              setDraft(
+                                isAnniversary
+                                  ? `@${firstName} Congratulations on your Work Anniversary! 🏆🎉 `
+                                  : `@${firstName} Happy Birthday! Wishing you a great year ahead! 🎂🎉 `
+                              );
+                              requestAnimationFrame(() => inputRef.current?.focus());
+                            }}
+                          >
+                            Send Wishes 🎉
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <>

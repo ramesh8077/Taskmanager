@@ -8,6 +8,7 @@ const {
   createWorkItemScope,
   getPriorityGroup,
   getStatusGroup,
+  normalizeWorkItem,
 } = require("../lib/workItemQueries");
 
 const userModel = {
@@ -126,4 +127,248 @@ test("a Team Lead position filter cannot select a Sub Manager", async () => {
     filters: { status: "ALL", assigneePosition: ["SUB_MANAGER"] },
   });
   assert.deepEqual(where[Op.and].find((item) => item.assignedTo)?.assignedTo[Op.in], []);
+});
+
+const db = require("../models");
+const { listWorkItems, compareMergedWorkItems } = require("../controllers/workItemsController");
+
+test("workItemListQuery accepts view=active and compareMergedWorkItems puts Processing before Pending", () => {
+  const parsed = workItemListQuery.safeParse({ view: "active", status: "ALL" });
+  assert.equal(parsed.success, true);
+  assert.equal(parsed.data.view, "active");
+
+  const items = [
+    { type: "task", id: 1, status: "PENDING", createdAt: "2026-12-04T10:00:00Z", priority: "URGENT" },
+    { type: "ticket", id: 2, status: "IN_PROGRESS", createdAt: "2026-12-01T10:00:00Z", priority: "LOW" },
+    { type: "task", id: 3, status: "IN_REVIEW", createdAt: "2026-12-02T10:00:00Z", priority: "MEDIUM" },
+    { type: "ticket", id: 4, status: "PENDING", createdAt: "2026-12-03T10:00:00Z", priority: "HIGH" },
+  ];
+  const sorted = [...items].sort((a, b) => compareMergedWorkItems(a, b, "createdAt", "DESC"));
+  assert.deepEqual(
+    sorted.map((item) => `${item.type}-${item.id}`),
+    ["task-3", "ticket-2", "task-1", "ticket-4"],
+  );
+});
+
+test("listWorkItems view=active combines active tasks & tickets across users for Manager in Processing->Pending order", async () => {
+  const origUserFindAll = db.User.findAll;
+  const origTaskFindAll = db.Task.findAll;
+  const origTicketFindAll = db.Ticket.findAll;
+  const origTaskCount = db.Task.count;
+  const origTicketCount = db.Ticket.count;
+
+  try {
+    db.User.findAll = async () => [
+      { id: 1, name: "Manager", department: "Development", position: "MANAGER" },
+      { id: 2, name: "Ramesh", department: "Development", position: "EMPLOYEE" },
+      { id: 3, name: "Anita", department: "HR", position: "EMPLOYEE" },
+    ];
+    db.Task.count = async () => 2;
+    db.Ticket.count = async () => 2;
+    db.Task.findAll = async ({ attributes }) => {
+      if (attributes && attributes[0] === "status") {
+        return [{ status: "Pending", count: 1 }, { status: "In-Progress", count: 1 }];
+      }
+      if (attributes && (attributes[0] === "createdById" || attributes[0] === "assignedById")) {
+        return [];
+      }
+      return [
+        {
+          get: () => ({
+            id: 10,
+            title: "Build dashboard API",
+            status: "Pending",
+            priority: "High",
+            progress: 0,
+            department: "Development",
+            dueDate: "2026-12-08",
+            createdAt: "2026-12-04T09:00:00Z",
+            assignee: { id: 2, name: "Ramesh", department: "Development", position: "EMPLOYEE" },
+            creator: { id: 1, name: "Manager", position: "MANAGER" },
+          }),
+        },
+        {
+          get: () => ({
+            id: 11,
+            title: "Active API rollout",
+            status: "In-Progress",
+            priority: "Urgent",
+            progress: 60,
+            department: "Development",
+            dueDate: "2026-12-05",
+            createdAt: "2026-12-03T09:00:00Z",
+            assignee: { id: 2, name: "Ramesh", department: "Development", position: "EMPLOYEE" },
+            creator: { id: 1, name: "Manager", position: "MANAGER" },
+          }),
+        },
+      ];
+    };
+    db.Ticket.findAll = async ({ attributes }) => {
+      if (attributes && attributes[0] === "status") {
+        return [{ status: "Open", count: 1 }, { status: "IN_PROGRESS", count: 1 }];
+      }
+      if (attributes && attributes[0] === "createdBy") {
+        return [];
+      }
+      return [
+        {
+          get: () => ({
+            id: 20,
+            ticketId: "TCK-20",
+            title: "Onboarding issue",
+            status: "Open",
+            priority: "MEDIUM",
+            progress: 0,
+            department: "HR",
+            deadline: "2026-12-09",
+            createdAt: "2026-12-04T11:00:00Z",
+            assignee: { id: 3, name: "Anita", department: "HR", position: "EMPLOYEE" },
+            creator: { id: 1, name: "Manager", position: "MANAGER" },
+          }),
+        },
+        {
+          get: () => ({
+            id: 21,
+            ticketId: "TCK-21",
+            title: "VPN fix",
+            status: "IN_PROGRESS",
+            priority: "HIGH",
+            progress: 40,
+            department: "Development",
+            deadline: "2026-12-06",
+            createdAt: "2026-12-04T08:00:00Z",
+            assignee: { id: 2, name: "Ramesh", department: "Development", position: "EMPLOYEE" },
+            creator: { id: 1, name: "Manager", position: "MANAGER" },
+          }),
+        },
+      ];
+    };
+
+    const res = {
+      statusCode: 200,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(payload) { this.body = payload; return this; },
+    };
+    await listWorkItems(
+      {
+        user: {
+          id: 1,
+          position: "MANAGER",
+          department: "Development",
+          permissions: ["task:view:own", "task:view:any", "ticket:view:own", "ticket:view:any"],
+        },
+        validatedQuery: workItemListQuery.parse({ view: "active", status: "ALL", page: 1, pageSize: 20 }),
+      },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.data.data.length, 4);
+    assert.deepEqual(
+      res.body.data.data.map((i) => `${i.type}:${i.id}:${i.status}`),
+      [
+        "ticket:21:IN_PROGRESS",
+        "task:11:IN_PROGRESS",
+        "ticket:20:PENDING",
+        "task:10:PENDING",
+      ],
+    );
+    assert.equal(res.body.data.counts.inProgress, 2);
+    assert.equal(res.body.data.counts.pending, 2);
+  } finally {
+    db.User.findAll = origUserFindAll;
+    db.Task.findAll = origTaskFindAll;
+    db.Ticket.findAll = origTicketFindAll;
+    db.Task.count = origTaskCount;
+    db.Ticket.count = origTicketCount;
+  }
+});
+
+const projectController = require("../controllers/projectController");
+
+test("normalizeWorkItem includes project and getAllProjects returns task/ticket counts per project", async () => {
+  const normalized = normalizeWorkItem(
+    {
+      get: () => ({
+        id: 42,
+        title: "API Auth",
+        description: null,
+        status: "In-Progress",
+        priority: "High",
+        progress: 50,
+        department: "Development",
+        projectId: 9,
+        project: { id: 9, title: "Core Platform", department: "Development" },
+        dueDate: "2026-12-10",
+        startDate: "2026-12-05",
+        createdAt: "2026-12-05T09:00:00Z",
+        assignee: null,
+        creator: null,
+      }),
+    },
+    "tasks",
+  );
+  assert.equal(normalized.projectId, 9);
+  assert.equal(normalized.project.title, "Core Platform");
+
+  const origProjectFindAll = db.Project.findAll;
+  const origTaskFindAll = db.Task.findAll;
+  const origTicketFindAll = db.Ticket.findAll;
+  const origUserFindAll = db.User.findAll;
+
+  try {
+    db.User.findAll = async () => [{ id: 4, department: "Development", position: "EMPLOYEE" }];
+    db.Task.findAll = async () => [{ projectId: 9 }];
+    db.Ticket.findAll = async () => [
+      { projectId: 9, status: "Open", count: 2 },
+      { projectId: 9, status: "Closed", count: 1 },
+    ];
+    db.Project.findAll = async () => [
+      {
+        get: () => ({
+          id: 9,
+          title: "Core Platform",
+          description: "Platform build",
+          department: "Development",
+          createdAt: "2026-12-01T00:00:00Z",
+          creator: { id: 1, name: "Manager" },
+          tasks: [
+            { id: 1, title: "T1", status: "In-Progress" },
+            { id: 2, title: "T2", status: "Pending" },
+            { id: 3, title: "T3", status: "Completed" },
+          ],
+        }),
+      },
+    ];
+
+    const res = {
+      statusCode: 200,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(payload) { this.body = payload; return this; },
+    };
+    await projectController.getAllProjects(
+      { user: { id: 4, position: "EMPLOYEE", department: "Development" } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.data.projects.length, 1);
+    assert.deepEqual(res.body.data.projects[0].stats, {
+      totalTasks: 3,
+      inProgressTasks: 1,
+      pendingTasks: 1,
+      completedTasks: 1,
+      blockedTasks: 0,
+      totalTickets: 3,
+      openTickets: 2,
+      completionRate: 33,
+    });
+  } finally {
+    db.Project.findAll = origProjectFindAll;
+    db.Task.findAll = origTaskFindAll;
+    db.Ticket.findAll = origTicketFindAll;
+    db.User.findAll = origUserFindAll;
+  }
 });

@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import Sidebar from "@/components/Sidebar";
 import NotificationCenter from "@/components/NotificationCenter";
 import AiAssistantWidget from "@/components/AiAssistantWidget";
+import AttendancePunchButton from "@/components/AttendancePunchButton";
 import { useTheme } from "@/context/ThemeContext";
 import { usePathname, useRouter } from "next/navigation";
 
@@ -43,6 +44,7 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
             {collapsed ? "»" : "«"}
           </button>
           <span className="dashboard-topbar-title">Task Manager</span>
+          <AttendancePunchButton />
           <button type="button" className="dashboard-theme-button" onClick={() => router.push("/dashboard/chat")}>Team Chat</button>
           <NotificationCenter />
           <button

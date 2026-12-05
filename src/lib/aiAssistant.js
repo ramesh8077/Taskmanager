@@ -42,6 +42,10 @@ const meetingController = require("../controllers/meetingController");
 const deadlineExtensionController = require("../controllers/deadlineExtensionController");
 const reportController = require("../controllers/reportController");
 const chatController = require("../controllers/chatController");
+const attendanceController = require("../controllers/attendanceController");
+const leaveController = require("../controllers/leaveController");
+const { createLeaveBody } = require("../validators/attendanceSchemas");
+const { computeLeaveImpact } = require("./attendanceLinkHelpers");
 const { getGeminiApiKey, requestGeminiWithFallback } = require("./geminiMom");
 
 const MAX_TOOL_ROUNDS = 6;
@@ -466,6 +470,46 @@ const TOOL_DECLARATIONS = [
         message: { type: "STRING" },
       },
     },
+  },
+  {
+    name: "get_my_attendance_status",
+    description: "Get the current user's today attendance punch status (checked-in/on-break/work mode), leave balances, and monthly attendance summary (excluding monthly working hours).",
+    parameters: { type: "OBJECT", properties: {} },
+  },
+  {
+    name: "mark_attendance_punch",
+    description: "Check in, check out, start a break, or resume work from a break for the current user.",
+    parameters: {
+      type: "OBJECT",
+      required: ["action"],
+      properties: {
+        action: { type: "STRING", description: "One of: check_in, check_out, start_break, end_break." },
+        workMode: { type: "STRING", description: "Optional for check_in: WFO, WFH, or FIELD." },
+        breakLabel: { type: "STRING", description: "Optional for start_break: SHORT, LUNCH, or OTHER." },
+        eodSummary: { type: "STRING", description: "Optional end-of-day work summary when checking out." },
+      },
+    },
+  },
+  {
+    name: "check_leave_impact_and_apply",
+    description: "Check task/ticket/meeting clashes for leave dates, and optionally submit a leave application.",
+    parameters: {
+      type: "OBJECT",
+      required: ["startDate", "endDate"],
+      properties: {
+        startDate: { type: "STRING", description: "YYYY-MM-DD" },
+        endDate: { type: "STRING", description: "YYYY-MM-DD" },
+        apply: { type: "BOOLEAN", description: "Set true to submit the leave request after checking impact; false to preview impact only." },
+        leaveType: { type: "STRING", description: "SICK, CASUAL, EARNED, PERSONAL, or OTHER." },
+        durationType: { type: "STRING", description: "FULL_DAY or HALF_DAY." },
+        reason: { type: "STRING", description: "Required when apply is true (at least 3 characters)." },
+      },
+    },
+  },
+  {
+    name: "get_team_availability_and_workload",
+    description: "Manager/Team Lead tool: see which team members are working, on break, late, on leave, or not punched today alongside their open task and ticket counts.",
+    parameters: { type: "OBJECT", properties: {} },
   },
 ];
 
@@ -1060,6 +1104,160 @@ async function executeToolCall(name, args = {}, actor, pendingActions) {
       );
     }
 
+    case "get_my_attendance_status": {
+      const [todayRes, statsRes, leaveRes] = await Promise.all([
+        invokeController(attendanceController.getToday, { user: actor }),
+        invokeController(attendanceController.getStats, { user: actor, query: {} }),
+        invokeController(leaveController.listLeavesAndBalance, { user: actor, query: {} }),
+      ]);
+      const today = todayRes.payload?.data || null;
+      const stats = statsRes.payload?.data || null;
+      const balances = leaveRes.payload?.data?.balances || null;
+      return {
+        ok: true,
+        today: today
+          ? {
+              date: today.todayDate,
+              status: today.status,
+              workMode: today.workMode,
+              isCheckedIn: today.isCheckedIn,
+              isOnBreak: today.isOnBreak,
+              firstCheckInAt: today.firstCheckInAt,
+              lastCheckOutAt: today.lastCheckOutAt,
+              netMinutesToday: today.totalMinutes,
+              breakMinutesToday: today.breakMinutes,
+              holiday: today.holiday?.name || null,
+            }
+          : null,
+        monthlySummary: stats
+          ? {
+              month: stats.month,
+              attendanceRate: stats.attendanceRate,
+              attendedDays: stats.attendedDays,
+              eligibleWorkingDays: stats.eligibleWorkingDays,
+              onTimeCheckIns: stats.onTimeCheckIns,
+              lateCount: stats.lateCount,
+              totalLeaves: stats.totalLeaves,
+              tasksCompleted: stats.productivity?.tasksCompleted ?? 0,
+              ticketsResolved: stats.productivity?.ticketsResolved ?? 0,
+            }
+          : null,
+        leaveBalances: balances?.remaining || null,
+      };
+    }
+
+    case "mark_attendance_punch": {
+      if (!can(actor, "attendance:mark:own")) {
+        return { ok: false, statusCode: 403, message: "You do not have permission to mark attendance." };
+      }
+      const action = String(args.action || "").toLowerCase();
+      if (action === "check_in") {
+        return formatControllerResult(
+          await invokeController(attendanceController.checkIn, {
+            user: actor,
+            body: {
+              source: "MANUAL",
+              workMode: ["WFO", "WFH", "FIELD"].includes(args.workMode) ? args.workMode : undefined,
+            },
+          }),
+        );
+      }
+      if (action === "check_out") {
+        return formatControllerResult(
+          await invokeController(attendanceController.checkOut, {
+            user: actor,
+            body: {
+              ...(args.eodSummary ? { eodSummary: String(args.eodSummary).slice(0, 1500) } : {}),
+            },
+          }),
+        );
+      }
+      if (action === "start_break") {
+        return formatControllerResult(
+          await invokeController(attendanceController.startBreak, {
+            user: actor,
+            body: {
+              breakLabel: ["SHORT", "LUNCH", "OTHER"].includes(args.breakLabel) ? args.breakLabel : "SHORT",
+            },
+          }),
+        );
+      }
+      if (action === "end_break") {
+        return formatControllerResult(
+          await invokeController(attendanceController.endBreak, {
+            user: actor,
+            body: {},
+          }),
+        );
+      }
+      return { ok: false, message: "Invalid action. Use check_in, check_out, start_break, or end_break." };
+    }
+
+    case "check_leave_impact_and_apply": {
+      const startDate = String(args.startDate || "").slice(0, 10);
+      const endDate = String(args.endDate || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+        return { ok: false, message: "Provide startDate and endDate in YYYY-MM-DD format." };
+      }
+      const impact = await computeLeaveImpact({
+        userId: actor.id,
+        department: actor.department,
+        startDate,
+        endDate,
+      });
+      if (!args.apply) {
+        return { ok: true, applied: false, impact };
+      }
+      if (!can(actor, "leave:apply:own")) {
+        return { ok: false, statusCode: 403, message: "You do not have permission to apply for leave." };
+      }
+      const parsed = validateSchema(createLeaveBody, {
+        startDate,
+        endDate,
+        leaveType: ["SICK", "CASUAL", "EARNED", "PERSONAL", "OTHER"].includes(args.leaveType) ? args.leaveType : "CASUAL",
+        durationType: args.durationType === "HALF_DAY" ? "HALF_DAY" : "FULL_DAY",
+        reason: args.reason || "",
+      });
+      if (!parsed.ok) return parsed;
+      const applied = formatControllerResult(
+        await invokeController(leaveController.applyLeave, { user: actor, body: parsed.data }),
+      );
+      return { ...applied, impact };
+    }
+
+    case "get_team_availability_and_workload": {
+      if (!can(actor, "attendance:view:team") && !can(actor, "attendance:view:any")) {
+        return { ok: false, statusCode: 403, message: "Only Managers, Sub-Managers, and Team Leads can view team availability." };
+      }
+      const [teamRes, dirRes] = await Promise.all([
+        invokeController(attendanceController.getTeamOverview, { user: actor, query: {} }),
+        can(actor, "user:view:team")
+          ? invokeController(userController.getTeamDirectory, { user: actor })
+          : invokeController(userController.getDirectory, { user: actor }),
+      ]);
+      const attendanceMembers = teamRes.payload?.data?.members || [];
+      const workloadMembers = dirRes.payload?.data?.members || [];
+      const workloadById = new Map(workloadMembers.map((m) => [Number(m.id), m]));
+      return {
+        ok: true,
+        summary: teamRes.payload?.data?.summary || null,
+        members: attendanceMembers.map((m) => {
+          const w = workloadById.get(Number(m.id));
+          return {
+            id: m.id,
+            name: m.name,
+            department: m.department,
+            position: m.position,
+            status: m.isOnBreak ? "ON_BREAK" : m.status,
+            workMode: m.workMode,
+            isCheckedIn: m.isCheckedIn,
+            openTasks: w?.openTasks ?? null,
+            openTickets: w?.openTickets ?? null,
+          };
+        }),
+      };
+    }
+
     default:
       return { ok: false, error: `Unknown tool: ${name}` };
   }
@@ -1094,7 +1292,8 @@ function buildSystemPrompt(actor, reportingTo, detectedLanguage = "en") {
     "2. If the user refers to a task/ticket/member by name instead of ID, first search/list to find the exact record. If ambiguous, ask a concise clarifying question.",
     "3. When the user asks to extend or change a task deadline, call extend_task_deadline (if you don't know the task ID yet, call list_tasks first to find it). If extend_task_deadline returns code DEADLINE_PERMISSION_REQUIRED, clearly explain in the user's detected language that they do not have permission to extend the deadline directly, and let them know they can click the 'Send Request' button below to send the request to their reporting manager.",
     "4. If the user is a Manager and asks to grant or revoke someone's deadline extension permission, look up the member via list_team_members and call set_member_deadline_permission.",
-    "5. Auto Language Detection & Voice Clarity: Automatically detect the user's language. If the user speaks or writes in Hindi or Hindi-dominant Hinglish, reply in natural, clear Hindi (using Devanagari script for Hindi sentences while keeping task titles, IDs, dates, and technical terms readable) so a Hindi TTS voice speaks it fluently. If the user speaks or writes in English, reply in clear, natural English so an English TTS voice speaks it fluently.",
+    "5. Attendance & Leave Integration: Use get_my_attendance_status, mark_attendance_punch, check_leave_impact_and_apply, and get_team_availability_and_workload when the user asks about check-in/out, breaks, leaves, task clashes, or team availability. When summarizing monthly attendance, focus on attendance rate, present/late/leave counts, and punctuality (do not show monthly working hours).",
+    "6. Auto Language Detection & Voice Clarity: Automatically detect the user's language. If the user speaks or writes in Hindi or Hindi-dominant Hinglish, reply in natural, clear Hindi (using Devanagari script for Hindi sentences while keeping task titles, IDs, dates, and technical terms readable) so a Hindi TTS voice speaks it fluently. If the user speaks or writes in English, reply in clear, natural English so an English TTS voice speaks it fluently.",
   ].join("\n");
 }
 

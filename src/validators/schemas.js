@@ -61,6 +61,9 @@ const createProjectBody = z
     title: shortText(3, 200),
     description: shortText(1, 10000),
     department: z.enum(DEPARTMENTS).optional(),
+    clientName: z.string().trim().max(150).optional().nullable(),
+    isBillable: z.boolean().optional(),
+    defaultHourlyRate: z.coerce.number().min(0).max(1000000).optional(),
   })
   .strict();
 
@@ -311,7 +314,7 @@ const ticketQuery = z
 
 const workItemListQuery = z
   .object({
-    view: z.enum(["tasks", "tickets"]).default("tasks"),
+    view: z.enum(["active", "tasks", "tickets"]).default("tasks"),
     status: z.enum(["PENDING", "IN_PROGRESS", "IN_REVIEW", "DONE", "BLOCKED", "ALL"]).default("ALL"),
     assignedTo: positiveId.optional(),
     assigneePosition: z.string().max(100).transform((value) => value.split(",").map((item) => item.trim()).filter(Boolean))

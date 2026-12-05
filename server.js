@@ -23,6 +23,9 @@ const appConfig = require("./src/config/app.config");
 const db = require("./src/models");
 const apiResponse = require("./src/middlewares/apiResponse");
 const { emitDeadlineNotifications } = require("./src/controllers/ticketWorkflowController");
+const { emitMissedCheckoutReminders } = require("./src/controllers/attendanceController");
+const { sendDailyHrDigest, emitPendingLeaveReminders } = require("./src/lib/hrDigest");
+const { postDailyCelebrationsToChat } = require("./src/lib/celebrations");
 const { attachRealtimeNotifications } = require("./src/lib/realtimeNotifications");
 
 // ─── Import Routes ──────────────────────────────────────────────────────────
@@ -38,6 +41,9 @@ const settingsRoutes = require("./src/routes/settingsRoutes");
 const meetingRoutes = require("./src/routes/meetingRoutes");
 const chatRoutes = require("./src/routes/chatRoutes");
 const aiRoutes = require("./src/routes/aiRoutes");
+const attendanceRoutes = require("./src/routes/attendanceRoutes");
+const leaveRoutes = require("./src/routes/leaveRoutes");
+const timesheetRoutes = require("./src/routes/timesheetRoutes");
 
 // ─── Initialize Express App ─────────────────────────────────────────────────
 
@@ -95,6 +101,9 @@ app.use("/api/settings", settingsRoutes);
 app.use("/api/meetings", meetingRoutes);
 app.use("/api/chat", chatRoutes);
 app.use("/api/ai", aiRoutes);
+app.use("/api/attendance", attendanceRoutes);
+app.use("/api/leaves", leaveRoutes);
+app.use("/api/timesheets", timesheetRoutes);
 app.use((error, req, res, next) => {
   console.error("Request middleware failed:", error);
   if (res.headersSent) return next(error);
@@ -138,6 +147,11 @@ const startServer = async () => {
       "202611270003-chat-attachment-chunks.js",
       "202611270004-chat-message-delete.js",
       "202611270005-chat-message-edit.js",
+      "202611300001-attendance-module.js",
+      "202611300002-attendance-enhancements.js",
+      "202611300003-calendar-holidays-birthdays.js",
+      "202611300004-chat-celebrations.js",
+      "202612020001-enterprise-attendance-suite.js",
     ];
     const missingMigrations = requiredMigrations.filter(
       (migration) => !migrationRows.some((row) => row.migration_name === migration)
@@ -149,11 +163,38 @@ const startServer = async () => {
     emitDeadlineNotifications().catch((error) => {
       console.error("Unable to generate ticket deadline notifications:", error);
     });
+    emitMissedCheckoutReminders().catch((error) => {
+      console.error("Unable to generate missed check-out reminders:", error);
+    });
+    emitPendingLeaveReminders().catch((error) => {
+      console.error("Unable to generate pending leave reminders:", error);
+    });
+    sendDailyHrDigest({ force: false }).catch((error) => {
+      console.error("Unable to send daily HR digest:", error);
+    });
+    postDailyCelebrationsToChat().catch((error) => {
+      console.error("Unable to post daily celebrations:", error);
+    });
     setInterval(() => {
       emitDeadlineNotifications().catch((error) => {
         console.error("Unable to generate ticket deadline notifications:", error);
       });
+      emitMissedCheckoutReminders().catch((error) => {
+        console.error("Unable to generate missed check-out reminders:", error);
+      });
+      emitPendingLeaveReminders().catch((error) => {
+        console.error("Unable to generate pending leave reminders:", error);
+      });
+      postDailyCelebrationsToChat().catch((error) => {
+        console.error("Unable to post daily celebrations:", error);
+      });
     }, 60 * 60 * 1000).unref();
+    // Check every 5 minutes so the 10:30 AM Daily HR Digest dispatches promptly
+    setInterval(() => {
+      sendDailyHrDigest({ force: false }).catch((error) => {
+        console.error("Unable to send scheduled daily HR digest:", error);
+      });
+    }, 5 * 60 * 1000).unref();
 
     if (appConfig.NODE_ENV === "production") {
       await setupNextJS();

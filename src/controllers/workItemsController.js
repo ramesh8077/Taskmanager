@@ -2,8 +2,10 @@ const { Op } = require("sequelize");
 const db = require("../models");
 const { DEPARTMENTS } = require("../../shared/organization");
 const { lowerPositions } = require("../lib/queryFilters");
+const { can } = require("../lib/rbac");
 const {
   ASSIGNEE_POSITIONS,
+  STATUS_GROUPS,
   createWorkItemScope,
   buildWorkItemWhere,
   getStatusGroup,
@@ -12,9 +14,61 @@ const {
 
 const Task = db.Task;
 const Ticket = db.Ticket;
+const Project = db.Project;
 const User = db.User;
 
 const statusKeys = ["PENDING", "IN_PROGRESS", "IN_REVIEW", "DONE", "BLOCKED"];
+const ACTIVE_PROCESSING_STATUSES = [...STATUS_GROUPS.IN_PROGRESS, ...STATUS_GROUPS.IN_REVIEW];
+const ACTIVE_PENDING_STATUSES = [...STATUS_GROUPS.PENDING];
+const ACTIVE_STATUSES = [...ACTIVE_PROCESSING_STATUSES, ...ACTIVE_PENDING_STATUSES];
+const PRIORITY_RANK = { LOW: 1, MEDIUM: 2, HIGH: 3, URGENT: 4 };
+
+const TASK_ATTRIBUTES = [
+  "id",
+  "title",
+  "description",
+  "status",
+  "priority",
+  "progress",
+  "department",
+  "projectId",
+  "dueDate",
+  "startDate",
+  "createdAt",
+  "assignedTo",
+  "assignedById",
+  "createdById",
+];
+const TICKET_ATTRIBUTES = [
+  "id",
+  "ticketId",
+  "title",
+  "description",
+  "status",
+  "priority",
+  "progress",
+  "department",
+  "projectId",
+  "deadline",
+  "startDate",
+  "createdAt",
+  "assignedTo",
+  "createdBy",
+];
+
+function modelInclude(view) {
+  const base = [
+    { model: User, as: "assignee", attributes: ["id", "name", "department", "position"], required: false },
+    { model: User, as: "creator", attributes: ["id", "name", "position"], required: false },
+  ];
+  if (Project) {
+    base.push({ model: Project, as: "project", attributes: ["id", "title", "department"], required: false });
+  }
+  if (view === "tasks") {
+    base.push({ model: User, as: "assignedByUser", attributes: ["id", "name", "position"], required: false });
+  }
+  return base;
+}
 
 function assigneeScopeInclude() {
   return [{ model: User, as: "assignee", attributes: [], required: false }];
@@ -105,44 +159,251 @@ async function statusCounts(Model, view, actor, User, scope, filters) {
   return counts;
 }
 
+function activeStatusValuesForFilter(requestedStatus) {
+  if (requestedStatus === "IN_PROGRESS") return ACTIVE_PROCESSING_STATUSES;
+  if (requestedStatus === "IN_REVIEW") return STATUS_GROUPS.IN_REVIEW;
+  if (requestedStatus === "PENDING") return ACTIVE_PENDING_STATUSES;
+  return ACTIVE_STATUSES;
+}
+
+function withActiveStatusFilter(baseWhere, requestedStatus = "ALL") {
+  const allowed = activeStatusValuesForFilter(requestedStatus);
+  return { [Op.and]: [baseWhere, { status: { [Op.in]: allowed } }] };
+}
+
+function activeProcessingRank(normalizedStatus) {
+  return normalizedStatus === "IN_PROGRESS" || normalizedStatus === "IN_REVIEW" ? 0 : 1;
+}
+
+function compareMergedWorkItems(a, b, sortBy, sortOrder) {
+  // Always display active Processing items before Pending items in the unified queue.
+  const groupDiff = activeProcessingRank(a.status) - activeProcessingRank(b.status);
+  if (groupDiff !== 0) return groupDiff;
+
+  const dir = sortOrder === "ASC" ? 1 : -1;
+  let cmp = 0;
+
+  if (sortBy === "priority") {
+    cmp = (PRIORITY_RANK[a.priority] || 0) - (PRIORITY_RANK[b.priority] || 0);
+  } else if (sortBy === "deadline") {
+    const da = a.deadline || "9999-12-31";
+    const dbDate = b.deadline || "9999-12-31";
+    cmp = da.localeCompare(dbDate);
+  } else if (sortBy === "assignedTo") {
+    cmp = (a.assignedTo?.name || "").localeCompare(b.assignedTo?.name || "");
+  } else if (sortBy === "createdBy") {
+    cmp = (a.createdBy?.name || "").localeCompare(b.createdBy?.name || "");
+  } else if (sortBy === "title" || sortBy === "department" || sortBy === "referenceId" || sortBy === "status") {
+    cmp = String(a[sortBy] || "").localeCompare(String(b[sortBy] || ""));
+  } else {
+    cmp = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+  }
+
+  if (cmp !== 0) return cmp * dir;
+  return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+}
+
+function activeOrderBy(view, sortBy, sortOrder) {
+  const modelName = view === "tasks" ? "Task" : "Ticket";
+  const processingFirst = db.sequelize.literal(
+    `CASE WHEN ${modelName}.status IN ('In-Progress', 'IN_PROGRESS', 'IN_REVIEW') THEN 0 ELSE 1 END ASC`
+  );
+  return [[processingFirst], ...orderBy(view, sortBy, sortOrder)];
+}
+
 async function listWorkItems(req, res) {
   try {
     const query = req.validatedQuery;
     const { view, page, pageSize, sortBy, sortOrder } = query;
-    const Model = view === "tasks" ? Task : Ticket;
+    const canViewTasks = can(req.user, "task:view:own");
+    const canViewTickets = can(req.user, "ticket:view:own");
+
     const scope = await createWorkItemScope({ actor: req.user, User, Task, Ticket });
-    const [where, counts, taskCountWhere, ticketCountWhere] = await Promise.all([
-      buildWorkItemWhere({ view, actor: req.user, User, scope, filters: query }),
-      statusCounts(Model, view, req.user, User, scope, query),
-      buildWorkItemWhere({
-        view: "tasks",
-        actor: req.user,
-        User,
-        scope,
-        filters: { ...query, status: "ALL" },
-        includeStatus: false,
-      }),
-      buildWorkItemWhere({
-        view: "tickets",
-        actor: req.user,
-        User,
-        scope,
-        filters: { ...query, status: "ALL" },
-        includeStatus: false,
+    const [taskAllWhere, ticketAllWhere, creators] = await Promise.all([
+      canViewTasks
+        ? buildWorkItemWhere({
+            view: "tasks",
+            actor: req.user,
+            User,
+            scope,
+            filters: { ...query, status: "ALL", overdue: undefined },
+            includeStatus: false,
+          })
+        : null,
+      canViewTickets
+        ? buildWorkItemWhere({
+            view: "tickets",
+            actor: req.user,
+            User,
+            scope,
+            filters: { ...query, status: "ALL", overdue: undefined },
+            includeStatus: false,
+          })
+        : null,
+      User.findAll({
+        where: { id: { [Op.in]: scope.creatorIds } },
+        attributes: ["id", "name", "department", "position"],
+        order: [["name", "ASC"]],
+        raw: true,
       }),
     ]);
 
-    const taskCount = await Task.count({
-      where: taskCountWhere,
-      include: assigneeScopeInclude(),
-      distinct: true,
-    });
-    const ticketCount = await Ticket.count({
-      where: ticketCountWhere,
-      include: assigneeScopeInclude(),
-      distinct: true,
-    });
-    const [total, rows, creators] = await Promise.all([
+    const taskActiveBaseWhere = canViewTasks
+      ? await buildWorkItemWhere({
+          view: "tasks",
+          actor: req.user,
+          User,
+          scope,
+          filters: { ...query, status: "ALL" },
+          includeStatus: false,
+        })
+      : null;
+    const ticketActiveBaseWhere = canViewTickets
+      ? await buildWorkItemWhere({
+          view: "tickets",
+          actor: req.user,
+          User,
+          scope,
+          filters: { ...query, status: "ALL" },
+          includeStatus: false,
+        })
+      : null;
+
+    const [taskCount, ticketCount, activeTaskCountTotal, activeTicketCountTotal] = await Promise.all([
+      taskAllWhere ? Task.count({ where: taskAllWhere, include: assigneeScopeInclude(), distinct: true }) : 0,
+      ticketAllWhere ? Ticket.count({ where: ticketAllWhere, include: assigneeScopeInclude(), distinct: true }) : 0,
+      taskAllWhere
+        ? Task.count({
+            where: withActiveStatusFilter(taskAllWhere, "ALL"),
+            include: assigneeScopeInclude(),
+            distinct: true,
+          })
+        : 0,
+      ticketAllWhere
+        ? Ticket.count({
+            where: withActiveStatusFilter(ticketAllWhere, "ALL"),
+            include: assigneeScopeInclude(),
+            distinct: true,
+          })
+        : 0,
+    ]);
+
+    const filterOptions = {
+      assignees: scope.activeUsers,
+      creators,
+      departments: req.user.position === "MANAGER" ? DEPARTMENTS : [req.user.department],
+      positions: req.user.position === "MANAGER"
+        ? ASSIGNEE_POSITIONS
+        : ASSIGNEE_POSITIONS.filter((position) => lowerPositions(req.user).includes(position)),
+    };
+
+    if (view === "active") {
+      const fetchCap = Math.min(Math.max(page * pageSize, 200), 1000);
+      const taskWhere = taskActiveBaseWhere ? withActiveStatusFilter(taskActiveBaseWhere, query.status) : null;
+      const ticketWhere = ticketActiveBaseWhere ? withActiveStatusFilter(ticketActiveBaseWhere, query.status) : null;
+
+      const [taskCounts, ticketCounts, taskOverdueWhere, ticketOverdueWhere, taskRows, ticketRows, exactTaskTotal, exactTicketTotal] =
+        await Promise.all([
+          canViewTasks ? statusCounts(Task, "tasks", req.user, User, scope, query) : null,
+          canViewTickets ? statusCounts(Ticket, "tickets", req.user, User, scope, query) : null,
+          canViewTasks
+            ? buildWorkItemWhere({
+                view: "tasks",
+                actor: req.user,
+                User,
+                scope,
+                filters: { ...query, status: "ALL", overdue: "true" },
+                includeStatus: false,
+              })
+            : null,
+          canViewTickets
+            ? buildWorkItemWhere({
+                view: "tickets",
+                actor: req.user,
+                User,
+                scope,
+                filters: { ...query, status: "ALL", overdue: "true" },
+                includeStatus: false,
+              })
+            : null,
+          taskWhere
+            ? Task.findAll({
+                where: taskWhere,
+                attributes: TASK_ATTRIBUTES,
+                include: modelInclude("tasks"),
+                order: activeOrderBy("tasks", sortBy, sortOrder),
+                limit: fetchCap,
+              })
+            : [],
+          ticketWhere
+            ? Ticket.findAll({
+                where: ticketWhere,
+                attributes: TICKET_ATTRIBUTES,
+                include: modelInclude("tickets"),
+                order: activeOrderBy("tickets", sortBy, sortOrder),
+                limit: fetchCap,
+              })
+            : [],
+          taskWhere ? Task.count({ where: taskWhere, include: assigneeScopeInclude(), distinct: true }) : 0,
+          ticketWhere ? Ticket.count({ where: ticketWhere, include: assigneeScopeInclude(), distinct: true }) : 0,
+        ]);
+
+      const [activeTaskOverdueCount, activeTicketOverdueCount] = await Promise.all([
+        taskOverdueWhere
+          ? Task.count({ where: withActiveStatusFilter(taskOverdueWhere, "ALL"), include: assigneeScopeInclude(), distinct: true })
+          : 0,
+        ticketOverdueWhere
+          ? Ticket.count({ where: withActiveStatusFilter(ticketOverdueWhere, "ALL"), include: assigneeScopeInclude(), distinct: true })
+          : 0,
+      ]);
+
+      const inProgressTotal =
+        (taskCounts ? taskCounts.IN_PROGRESS + taskCounts.IN_REVIEW : 0) +
+        (ticketCounts ? ticketCounts.IN_PROGRESS + ticketCounts.IN_REVIEW : 0);
+      const pendingTotal =
+        (taskCounts ? taskCounts.PENDING : 0) + (ticketCounts ? ticketCounts.PENDING : 0);
+
+      const merged = [
+        ...taskRows.map((row) => normalizeWorkItem(row, "tasks")),
+        ...ticketRows.map((row) => normalizeWorkItem(row, "tickets")),
+      ].sort((a, b) => compareMergedWorkItems(a, b, sortBy, sortOrder));
+
+      const offset = (page - 1) * pageSize;
+      const paged = merged.slice(offset, offset + pageSize);
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          data: paged,
+          total: exactTaskTotal + exactTicketTotal,
+          page,
+          pageSize,
+          counts: {
+            pending: pendingTotal,
+            inProgress: inProgressTotal,
+            inReview: (taskCounts?.IN_REVIEW || 0) + (ticketCounts?.IN_REVIEW || 0),
+            done: 0,
+            blocked: 0,
+            overdue: activeTaskOverdueCount + activeTicketOverdueCount,
+            all: inProgressTotal + pendingTotal,
+          },
+          viewCounts: {
+            active: activeTaskCountTotal + activeTicketCountTotal,
+            tasks: taskCount,
+            tickets: ticketCount,
+          },
+          filterOptions,
+        },
+      });
+    }
+
+    const Model = view === "tasks" ? Task : Ticket;
+    const [where, counts] = await Promise.all([
+      buildWorkItemWhere({ view, actor: req.user, User, scope, filters: query }),
+      statusCounts(Model, view, req.user, User, scope, query),
+    ]);
+
+    const [total, rows] = await Promise.all([
       Model.count({
         where,
         include: assigneeScopeInclude(),
@@ -150,28 +411,11 @@ async function listWorkItems(req, res) {
       }),
       Model.findAll({
         where,
-        attributes: view === "tasks"
-          ? ["id", "title", "description", "status", "priority", "progress", "department", "dueDate", "startDate", "createdAt", "assignedTo", "assignedById", "createdById"]
-          : ["id", "ticketId", "title", "description", "status", "priority", "progress", "department", "deadline", "startDate", "createdAt", "assignedTo", "createdBy"],
-        include: view === "tasks"
-          ? [
-            { model: User, as: "assignee", attributes: ["id", "name", "department", "position"], required: false },
-            { model: User, as: "creator", attributes: ["id", "name", "position"], required: false },
-            { model: User, as: "assignedByUser", attributes: ["id", "name", "position"], required: false },
-          ]
-          : [
-            { model: User, as: "assignee", attributes: ["id", "name", "department", "position"], required: false },
-            { model: User, as: "creator", attributes: ["id", "name", "position"], required: false },
-          ],
+        attributes: view === "tasks" ? TASK_ATTRIBUTES : TICKET_ATTRIBUTES,
+        include: modelInclude(view),
         order: orderBy(view, sortBy, sortOrder),
         limit: pageSize,
         offset: (page - 1) * pageSize,
-      }),
-      User.findAll({
-        where: { id: { [Op.in]: scope.creatorIds } },
-        attributes: ["id", "name", "department", "position"],
-        order: [["name", "ASC"]],
-        raw: true,
       }),
     ]);
 
@@ -191,17 +435,12 @@ async function listWorkItems(req, res) {
           overdue: counts.OVERDUE,
           all: counts.ALL,
         },
-        viewCounts: { tasks: taskCount, tickets: ticketCount },
-        filterOptions: {
-          assignees: scope.activeUsers,
-          creators,
-          departments: req.user.position === "MANAGER"
-            ? DEPARTMENTS
-            : [req.user.department],
-          positions: req.user.position === "MANAGER"
-            ? ASSIGNEE_POSITIONS
-            : ASSIGNEE_POSITIONS.filter((position) => lowerPositions(req.user).includes(position)),
+        viewCounts: {
+          active: activeTaskCountTotal + activeTicketCountTotal,
+          tasks: taskCount,
+          tickets: ticketCount,
         },
+        filterOptions,
       },
     });
   } catch (error) {
@@ -215,4 +454,8 @@ async function listWorkItems(req, res) {
   }
 }
 
-module.exports = { listWorkItems };
+module.exports = {
+  listWorkItems,
+  compareMergedWorkItems,
+  withActiveStatusFilter,
+};

@@ -1,6 +1,7 @@
 const { Op } = require("sequelize");
 const db = require("../models");
 const { triggerRealtimePoll } = require("../lib/realtimeNotifications");
+const { markChatNotificationsReadForUser } = require("./notificationController");
 const {
   ATTACHMENT_PUBLIC_ATTRIBUTES,
   buildReceiptSummary,
@@ -191,7 +192,10 @@ async function listMessages(req, res) {
     const hasMoreBefore = rows.length > limit;
     const pageRows = rows.slice(0, limit).reverse();
     const formatted = sortMessagesChronologically(pageRows.map((row) => formatChatMessage(row, activeUserCount)));
-    return res.json({ success: true, data: { messages: formatted, hasMoreBefore } });
+    const markedChatNotificationsCount = req.user?.id && !Number.isSafeInteger(before)
+      ? await markChatNotificationsReadForUser(req.user.id).catch(() => 0)
+      : 0;
+    return res.json({ success: true, data: { messages: formatted, hasMoreBefore, markedChatNotificationsCount } });
   } catch (error) {
     console.error("List chat messages failed:", error.message);
     return res.status(500).json({ success: false, message: "Unable to load team chat." });
@@ -456,8 +460,13 @@ async function recordReceipts(req, res) {
       }
     }
 
+    let markedChatNotificationsCount = 0;
+    if (seenIds.length > 0 && req.user?.id) {
+      markedChatNotificationsCount = await markChatNotificationsReadForUser(req.user.id).catch(() => 0);
+    }
+
     const statuses = await computeStatusesForIds(allIds);
-    return res.json({ success: true, data: { statuses } });
+    return res.json({ success: true, data: { statuses, markedChatNotificationsCount } });
   } catch (error) {
     console.error("Record chat receipts failed:", error.message);
     return res.status(500).json({ success: false, message: "Unable to update message receipts." });
