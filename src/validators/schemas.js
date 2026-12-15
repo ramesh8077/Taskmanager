@@ -287,6 +287,29 @@ const ticketPriorityBody = z.object({
 }).strict();
 const reopenTicketBody = z.object({ reason: shortText(1, 10000) }).strict();
 
+const updateTicketBody = z
+  .object({
+    title: shortText(3, 200).optional(),
+    description: z.string().trim().max(10000).nullable().optional(),
+    status: z.enum(["Open", "In-Progress", "Resolved", "Closed"]).optional(),
+    resolutionNote: z.string().trim().max(10000).nullable().optional(),
+    priority: z.enum(["P0", "P1", "P2", "LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
+    progress: z.coerce.number().int().min(0).max(100).optional(),
+    assignedTo: positiveId.nullable().optional(),
+    startDate: z.string().date().nullable().optional(),
+    deadline: z.string().date().nullable().optional(),
+    reason: z.string().trim().max(2000).nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (body) => Object.keys(body).some((key) => !["reason", "resolutionNote"].includes(key)),
+    { message: "Provide at least one ticket field to update." }
+  )
+  .refine(
+    (body) => !body.startDate || !body.deadline || body.startDate <= body.deadline,
+    { message: "startDate must be on or before deadline.", path: ["startDate"] }
+  );
+
 const ticketQuery = z
   .object({
     search: z.string().trim().max(100).optional(),
@@ -420,6 +443,7 @@ module.exports = {
   ticketDeadlineBody,
   ticketPriorityBody,
   reopenTicketBody,
+  updateTicketBody,
   ticketQuery,
   workItemListQuery,
   createMeetingBody,

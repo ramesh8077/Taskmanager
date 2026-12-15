@@ -16,6 +16,7 @@ const {
   ticketDeadlineBody,
   ticketPriorityBody,
   reopenTicketBody,
+  updateTicketBody,
 } = require("../validators/schemas");
 const {
   createTicketBody,
@@ -74,6 +75,12 @@ router.get(
   "/:id",
   validateRequest(idParams, "params"),
   workflowController.getTicketDetails
+);
+router.put(
+  "/:id",
+  validateRequest(idParams, "params"),
+  validateRequest(updateTicketBody),
+  workflowController.updateTicket
 );
 router.put(
   "/:id/assignee",

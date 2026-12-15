@@ -199,6 +199,7 @@ export default function WorkItemCreateActions({
     setError("");
     setTicketCreatedId(null);
     setTicketScreenshot(null);
+    setTicketAssigneeId(user?.id ?? null);
   }
 
   useEffect(() => {
@@ -345,9 +346,9 @@ export default function WorkItemCreateActions({
         ...(user?.position === "MANAGER" && formData.get("department")
           ? { department: String(formData.get("department")) }
           : {}),
-        ...(!ticketScreenshot && user?.position === "INTERN"
+        ...(user?.position === "INTERN"
           ? { assignedTo: user.id }
-          : !ticketScreenshot && assignedTo
+          : assignedTo
             ? { assignedTo: Number(assignedTo) }
             : {}),
         ...(deadline ? { deadline } : {}),
@@ -505,16 +506,6 @@ export default function WorkItemCreateActions({
                   <textarea name="description" rows={4} maxLength={10000} />
                 </label>
                 <div className="work-item-dialog-grid">
-                  <div className="work-item-dialog-grid">
-                  <label>
-                    Client Name (optional)
-                    <input name="clientName" maxLength={150} placeholder="e.g. Acme Corp" />
-                  </label>
-                  <label>
-                    Default Hourly Rate (₹)
-                    <input name="defaultHourlyRate" type="number" min={0} defaultValue={0} />
-                  </label>
-                </div>
                 {user?.position === "MANAGER" && (
                     <label>
                       Department

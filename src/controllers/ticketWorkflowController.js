@@ -655,6 +655,209 @@ async function updatePriority(req, res) {
   }
 }
 
+const PRIORITY_ALIAS = {
+  LOW: "P2",
+  MEDIUM: "P1",
+  HIGH: "P0",
+  URGENT: "P0",
+};
+
+async function updateTicket(req, res) {
+  try {
+    const { id } = req.validatedParams || req.params;
+    const changes = req.validatedBody || req.body;
+    const ticket = await getScopedTicket(req, id);
+    if (!ticket) return res.status(404).json({ success: false, message: "Ticket not found." });
+
+    const nextStartDate = Object.hasOwn(changes, "startDate") ? changes.startDate : ticket.startDate;
+    const nextDeadline = Object.hasOwn(changes, "deadline") ? changes.deadline : ticket.deadline;
+    if (nextStartDate && nextDeadline && String(nextStartDate) > String(nextDeadline)) {
+      return res.status(400).json({ success: false, message: "From date must be on or before the deadline." });
+    }
+
+    let nextAssignee = null;
+    const hasAssigneeChange =
+      Object.hasOwn(changes, "assignedTo") &&
+      (changes.assignedTo ?? null) !== (ticket.assignedTo ?? null);
+
+    if (hasAssigneeChange && changes.assignedTo !== null) {
+      nextAssignee = await User.findOne({
+        where: { id: changes.assignedTo, status: "ACTIVE", isActive: true },
+        attributes: ["id", "name", "department", "position"],
+      });
+      if (!nextAssignee) {
+        return res.status(404).json({ success: false, message: "Selected assignee was not found." });
+      }
+    }
+
+    await db.sequelize.transaction(async (transaction) => {
+      const historyEntries = [];
+      const oldStatus = ticket.status;
+      const oldProgress = ticket.progress;
+      const oldDeadline = ticket.deadline;
+      const oldAssignedTo = ticket.assignedTo;
+
+      if (Object.hasOwn(changes, "title") && changes.title !== ticket.title) {
+        historyEntries.push(["title", ticket.title, changes.title, "updated"]);
+        ticket.title = changes.title;
+      }
+
+      if (Object.hasOwn(changes, "description")) {
+        const nextDesc = changes.description || null;
+        if (nextDesc !== (ticket.description || null)) {
+          historyEntries.push([
+            "description",
+            ticket.description?.slice(0, 255) || null,
+            nextDesc?.slice(0, 255) || null,
+            "updated",
+          ]);
+          ticket.description = nextDesc;
+        }
+      }
+
+      if (Object.hasOwn(changes, "priority")) {
+        const normalizedPriority = PRIORITY_ALIAS[changes.priority] || changes.priority;
+        if (normalizedPriority !== ticket.priority) {
+          historyEntries.push(["priority", ticket.priority, normalizedPriority, "updated"]);
+          ticket.priority = normalizedPriority;
+        }
+      }
+
+      if (hasAssigneeChange) {
+        const oldAssignee = oldAssignedTo
+          ? await User.findByPk(oldAssignedTo, { attributes: ["name"], transaction })
+          : null;
+        ticket.assignedTo = nextAssignee?.id ?? null;
+        historyEntries.push([
+          "assignedTo",
+          oldAssignee?.name || "Unassigned",
+          nextAssignee?.name || "Unassigned",
+          "reassigned",
+        ]);
+      }
+
+      if (Object.hasOwn(changes, "startDate") && (changes.startDate || null) !== (ticket.startDate || null)) {
+        historyEntries.push(["startDate", ticket.startDate || null, changes.startDate || null, "updated"]);
+        ticket.startDate = changes.startDate || null;
+      }
+
+      if (Object.hasOwn(changes, "deadline") && (changes.deadline || null) !== (oldDeadline || null)) {
+        const deadlineValue = changes.deadline || null;
+        historyEntries.push(["deadline", oldDeadline || null, deadlineValue, "updated"]);
+        ticket.deadline = deadlineValue;
+        if (deadlineValue) {
+          await DeadlineHistory.create(
+            {
+              ticketId: ticket.id,
+              oldDeadline: oldDeadline || null,
+              newDeadline: deadlineValue,
+              changedById: req.user.id,
+              reason: changes.reason?.trim() || "Updated in ticket details",
+            },
+            { transaction }
+          );
+        }
+      }
+
+      if (Object.hasOwn(changes, "progress") && Number(changes.progress) !== Number(ticket.progress)) {
+        ticket.progress = Number(changes.progress);
+        historyEntries.push(["progress", String(oldProgress), String(ticket.progress), "updated"]);
+        if (ticket.progress > 0 && ticket.status === "Open" && !Object.hasOwn(changes, "status")) {
+          ticket.status = "In-Progress";
+          historyEntries.push(["status", oldStatus, "In-Progress", "status_changed"]);
+        }
+      }
+
+      if (Object.hasOwn(changes, "status") && changes.status && changes.status !== ticket.status) {
+        const nextStatus = changes.status;
+        const wasDone = ["Resolved", "Closed"].includes(oldStatus);
+        ticket.status = nextStatus;
+        historyEntries.push(["status", oldStatus, nextStatus, "status_changed"]);
+
+        if (nextStatus === "Resolved") {
+          const note = changes.resolutionNote?.trim() || ticket.rootCause || "Resolved";
+          ticket.rootCause = note;
+          ticket.resolvedBy = req.user.id;
+          ticket.resolvedAt = new Date();
+          if (ticket.progress !== 100) {
+            const before = ticket.progress;
+            ticket.progress = 100;
+            historyEntries.push(["progress", String(before), "100", "updated"]);
+          }
+          historyEntries.push(["resolution", null, note.slice(0, 255), "resolved"]);
+        } else if (nextStatus === "Closed") {
+          if (!ticket.resolvedAt) {
+            ticket.resolvedBy = req.user.id;
+            ticket.resolvedAt = new Date();
+          }
+          if (ticket.progress !== 100) {
+            const before = ticket.progress;
+            ticket.progress = 100;
+            historyEntries.push(["progress", String(before), "100", "updated"]);
+          }
+        } else if (wasDone && (nextStatus === "Open" || nextStatus === "In-Progress")) {
+          ticket.rootCause = null;
+          ticket.resolvedAt = null;
+          ticket.resolvedBy = null;
+          if (!Object.hasOwn(changes, "progress") && ticket.progress === 100) {
+            ticket.progress = nextStatus === "In-Progress" ? 50 : 0;
+            historyEntries.push(["progress", "100", String(ticket.progress), "updated"]);
+          }
+          if (changes.reason?.trim()) {
+            historyEntries.push(["reopen_reason", null, changes.reason.trim().slice(0, 255), "reopened"]);
+          }
+        }
+      }
+
+      await ticket.save({ transaction });
+
+      for (const [field, oldValue, newValue, action] of historyEntries) {
+        await recordHistory(ticket, req.user.id, field, oldValue, newValue, action, transaction);
+      }
+
+      if (hasAssigneeChange && nextAssignee) {
+        await notifyUsers(
+          [nextAssignee.id],
+          {
+            type: "ticket_assigned",
+            title: "Ticket assigned to you",
+            message: `Ticket #${ticket.id} “${ticket.title}” was assigned to you by ${req.user.name}.`,
+            link: `/dashboard?view=tickets&status=ALL&search=${encodeURIComponent(ticket.title)}`,
+            dedupeKey: `ticket:${ticket.id}:assigned:${Date.now()}`,
+          },
+          transaction
+        );
+      }
+
+      if (ticket.status === "Resolved" && oldStatus !== "Resolved") {
+        await notifyUsers(
+          [ticket.createdBy].filter((uid) => Number(uid) !== Number(req.user.id)),
+          {
+            type: "ticket_resolved",
+            title: "Ticket resolved",
+            message: `Ticket #${ticket.id} “${ticket.title}” has been resolved.`,
+            link: `/dashboard?view=tickets&status=ALL&search=${encodeURIComponent(ticket.title)}`,
+            dedupeKey: `ticket:${ticket.id}:resolved:${Date.now()}`,
+          },
+          transaction
+        );
+      }
+    });
+
+    const refreshed = await Ticket.findByPk(ticket.id, { include: ticketIncludes() });
+    if (refreshed) await redactUnauthorizedLinks(refreshed, req.user);
+
+    return res.status(200).json({
+      success: true,
+      message: "Ticket updated successfully.",
+      data: { ticket: refreshed || ticket },
+    });
+  } catch (error) {
+    console.error("Update Ticket Error:", error);
+    return res.status(500).json({ success: false, message: "Unable to update ticket details." });
+  }
+}
+
 async function addComment(req, res) {
   try {
     const { id } = req.validatedParams || req.params;
@@ -828,6 +1031,7 @@ module.exports = {
   getTicketCommentImage,
   updateDeadline,
   updatePriority,
+  updateTicket,
   addComment,
   uploadAttachment,
   downloadAttachment,
