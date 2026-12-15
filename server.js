@@ -152,6 +152,7 @@ const startServer = async () => {
       "202611300003-calendar-holidays-birthdays.js",
       "202611300004-chat-celebrations.js",
       "202612020001-enterprise-attendance-suite.js",
+      "202612080001-late-cover-tracking.js",
     ];
     const missingMigrations = requiredMigrations.filter(
       (migration) => !migrationRows.some((row) => row.migration_name === migration)

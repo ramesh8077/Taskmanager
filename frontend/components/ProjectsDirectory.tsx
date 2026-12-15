@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import API from "@/lib/axios";
 import { useAuth } from "@/context/AuthContext";
 import WorkItemCreateActions from "@/components/WorkItemCreateActions";
@@ -159,7 +160,11 @@ export default function ProjectsDirectory() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-wide text-indigo-500">{project.department || "Unassigned department"}</p>
-                    <h2 className="mt-1 text-lg font-semibold t-text-primary">{project.title}</h2>
+                    <h2 className="mt-1 text-lg font-semibold t-text-primary">
+                      <Link href={`/dashboard/projects/${project.id}`} className="hover:text-indigo-500 hover:underline">
+                        {project.title}
+                      </Link>
+                    </h2>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="rounded-full bg-indigo-500/15 px-3 py-1 text-xs font-semibold text-indigo-500">
@@ -170,6 +175,12 @@ export default function ProjectsDirectory() {
                         {totalTickets} {totalTickets === 1 ? "Ticket" : "Tickets"}
                       </span>
                     )}
+                    <Link
+                      href={`/dashboard/projects/${project.id}`}
+                      className="rounded-full border border-indigo-500/35 px-2.5 py-1 text-xs font-semibold text-indigo-500 hover:bg-indigo-500/10"
+                    >
+                      Open Project →
+                    </Link>
                   </div>
                 </div>
                 {editingProjectId === project.id ? <div className="mt-3 grid gap-2">

@@ -111,6 +111,7 @@ function ensureDB() {
           "202611300003-calendar-holidays-birthdays.js",
           "202611300004-chat-celebrations.js",
           "202612020001-enterprise-attendance-suite.js",
+          "202612080001-late-cover-tracking.js",
         ];
         if (
           requiredMigrations.some(

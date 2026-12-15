@@ -372,3 +372,108 @@ test("normalizeWorkItem includes project and getAllProjects returns task/ticket 
     db.User.findAll = origUserFindAll;
   }
 });
+
+test("getProject returns project tasks, tickets, teamMembers, upcomingDeliveries, and overall completion", async () => {
+  const origProjectFindOne = db.Project.findOne;
+  const origTaskFindAll = db.Task.findAll;
+  const origTicketFindAll = db.Ticket.findAll;
+  const origTicketFindOne = db.Ticket.findOne;
+  const origAttendanceSetting = db.AttendanceSetting.findOne;
+  const origAttendanceRecord = db.AttendanceRecord.findAll;
+  const origAttendanceSession = db.AttendanceSession.findAll;
+  const origLeaveFindAll = db.LeaveRequest.findAll;
+  const origPrefFindAll = db.AttendancePreference.findAll;
+
+  try {
+    db.Project.findOne = async () => ({
+      get: () => ({
+        id: 9,
+        title: "Core Platform",
+        description: "Platform build",
+        department: "Development",
+        createdAt: "2026-12-01T00:00:00Z",
+        creator: { id: 1, name: "Manager" },
+        tasks: [
+          {
+            id: 1,
+            title: "Build API",
+            status: "Completed",
+            priority: "High",
+            progress: 100,
+            dueDate: "2026-12-05",
+            assignee: { id: 4, name: "Dev A", department: "Development", position: "EMPLOYEE" },
+          },
+          {
+            id: 2,
+            title: "Build UI",
+            status: "In-Progress",
+            priority: "Medium",
+            progress: 60,
+            dueDate: "2026-12-10",
+            assignee: { id: 4, name: "Dev A", department: "Development", position: "EMPLOYEE" },
+          },
+        ],
+      }),
+    });
+    db.Ticket.findOne = async () => null;
+    db.Ticket.findAll = async ({ group } = {}) => {
+      if (group) {
+        return [{ projectId: 9, status: "Open", count: 1 }];
+      }
+      return [
+        {
+          id: 7,
+          ticketId: "TCK-7",
+          title: "Fix Login Bug",
+          status: "Open",
+          priority: "P1",
+          progress: 20,
+          deadline: "2026-12-09",
+          createdAt: "2026-12-05T00:00:00Z",
+          assignee: { id: 5, name: "Dev B", department: "Development", position: "EMPLOYEE" },
+          creator: { id: 1, name: "Manager" },
+        },
+      ];
+    };
+    db.Task.findAll = async () => [
+      { assignedTo: 4, status: "In-Progress", dueDate: "2026-12-10" },
+      { assignedTo: 5, status: "Pending", dueDate: "2026-12-11" },
+    ];
+    db.AttendanceSetting.findOne = async () => ({ timezone: "Asia/Kolkata" });
+    db.AttendanceRecord.findAll = async () => [];
+    db.AttendanceSession.findAll = async () => [];
+    db.LeaveRequest.findAll = async () => [];
+    db.AttendancePreference.findAll = async () => [];
+
+    const res = {
+      statusCode: 200,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(payload) { this.body = payload; return this; },
+    };
+    await projectController.getProject(
+      { user: { id: 1, position: "MANAGER", department: "Development" }, validatedParams: { id: 9 } },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    const proj = res.body.data.project;
+    assert.equal(proj.tickets.length, 1);
+    assert.equal(proj.teamMembers.length, 2);
+    assert.equal(proj.upcomingDeliveries.length, 2);
+    assert.equal(proj.upcomingDeliveries[0].dueDate, "2026-12-09");
+    assert.equal(proj.overview.totalWorkItems, 3);
+    assert.equal(proj.overview.completedWorkItems, 1);
+    assert.equal(proj.overview.overallCompletionRate, 33);
+  } finally {
+    db.Project.findOne = origProjectFindOne;
+    db.Task.findAll = origTaskFindAll;
+    db.Ticket.findAll = origTicketFindAll;
+    db.Ticket.findOne = origTicketFindOne;
+    db.AttendanceSetting.findOne = origAttendanceSetting;
+    db.AttendanceRecord.findAll = origAttendanceRecord;
+    db.AttendanceSession.findAll = origAttendanceSession;
+    db.LeaveRequest.findAll = origLeaveFindAll;
+    db.AttendancePreference.findAll = origPrefFindAll;
+  }
+});

@@ -15,6 +15,14 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const isChatView = pathname === "/dashboard/chat";
+  const isMeetingRoom = /^\/dashboard\/meetings\/[^/]+$/.test(pathname);
+  const [keptMeeting, setKeptMeeting] = useState<{ pathname: string; node: ReactNode } | null>(null);
+
+  // Keep the meeting page (and its LiveKitRoom) mounted across dashboard route
+  // changes. LiveKit disconnects as soon as its owning component unmounts.
+  if (isMeetingRoom && keptMeeting?.pathname !== pathname) {
+    setKeptMeeting({ pathname, node: children });
+  }
 
   return (
     <div className={`dashboard-shell${isChatView ? " is-chat-view" : ""}`}>
@@ -56,7 +64,23 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
             {isDark ? "Light theme" : "Dark theme"}
           </button>
         </header>
-        <main className="dashboard-main">{children}</main>
+        <main className="dashboard-main">
+          {isMeetingRoom && keptMeeting?.pathname === pathname ? keptMeeting.node : children}
+          {!isMeetingRoom && keptMeeting && (
+            <>
+              <div aria-hidden="true" style={{ display: "none" }}>
+                {keptMeeting.node}
+              </div>
+              <button
+                type="button"
+                onClick={() => router.push(keptMeeting.pathname)}
+                style={{ position: "fixed", right: 20, bottom: 20, zIndex: 1000, border: 0, borderRadius: 999, padding: "12px 18px", background: "#dc2626", color: "white", fontWeight: 700, boxShadow: "0 8px 24px rgba(0,0,0,.22)", cursor: "pointer" }}
+              >
+                Meeting in progress · Return to call
+              </button>
+            </>
+          )}
+        </main>
         <AiAssistantWidget />
       </div>
     </div>

@@ -26,6 +26,7 @@ const { reportingManagerScope } = require("../lib/reportingScope");
 const { REPORTING_POSITIONS } = require("../../shared/organization");
 const {
   loadLivePresenceMap,
+  loadMemberWorkloadMap,
   getMemberMonthlyAttendanceSummary,
 } = require("../lib/attendanceLinkHelpers");
 
@@ -80,16 +81,16 @@ const getMembers = async (req, res) => {
       order: [["name", "ASC"]],
     });
 
-    let presenceMap = new Map();
-    try {
-      presenceMap = await loadLivePresenceMap(members.map((m) => m.id));
-    } catch {
-      presenceMap = new Map();
-    }
+    const memberIdList = members.map((m) => m.id);
+    const [presenceMap, workloadMap] = await Promise.all([
+      loadLivePresenceMap(memberIdList).catch(() => new Map()),
+      loadMemberWorkloadMap(memberIdList).catch(() => new Map()),
+    ]);
 
     const enrichedMembers = members.map((member) => ({
       ...(typeof member.get === "function" ? member.get({ plain: true }) : member),
       attendanceToday: presenceMap.get(Number(member.id)) || null,
+      workload: workloadMap.get(Number(member.id)) || null,
     }));
 
     return res.status(200).json({

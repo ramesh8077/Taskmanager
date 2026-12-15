@@ -24,6 +24,9 @@ interface AttendanceRules {
   casualLeaveQuota: number;
   earnedLeaveQuota: number;
   lateToHalfDayThreshold: number;
+  allowLateCover?: boolean;
+  maxLateCoverMinutes?: number;
+  coverMinutePoolEnabled?: boolean;
   allowedOfficeIps: string | null;
   missedCheckoutReminderMinutes: number;
   secondFourthSaturdayOff: boolean;
@@ -243,6 +246,17 @@ export default function WorkspaceSettings() {
                   />
                 </label>
                 <label className="text-xs font-medium t-text-secondary">
+                  Max Late Cover Limit (mins, 0 = unlimited)
+                  <input
+                    type="number"
+                    min={0}
+                    max={360}
+                    value={attendanceRules.maxLateCoverMinutes ?? 120}
+                    onChange={(e) => setAttendanceRules({ ...attendanceRules, maxLateCoverMinutes: Number(e.target.value) })}
+                    className="mt-1 w-full rounded-lg border t-border-subtle bg-[var(--surface-input)] px-3 py-2 text-sm t-text-primary"
+                  />
+                </label>
+                <label className="text-xs font-medium t-text-secondary">
                   Missed Check-Out Reminder (mins)
                   <input
                     type="number"
@@ -300,6 +314,24 @@ export default function WorkspaceSettings() {
                     className="h-4 w-4 accent-[var(--accent)]"
                   />
                   Employee Birthday Holiday
+                </label>
+                <label className="flex items-center gap-2 text-xs font-medium t-text-secondary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={attendanceRules.allowLateCover ?? true}
+                    onChange={(e) => setAttendanceRules({ ...attendanceRules, allowLateCover: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                  Allow Late-Sitting / WFH Cover-Up
+                </label>
+                <label className="flex items-center gap-2 text-xs font-medium t-text-secondary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={attendanceRules.coverMinutePoolEnabled ?? true}
+                    onChange={(e) => setAttendanceRules({ ...attendanceRules, coverMinutePoolEnabled: e.target.checked })}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                  Monthly Minute Pool (Extra OT offsets Partial Short)
                 </label>
               </div>
 

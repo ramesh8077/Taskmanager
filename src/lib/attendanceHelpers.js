@@ -11,6 +11,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   casualLeaveQuota: 0,
   earnedLeaveQuota: 0,
   lateToHalfDayThreshold: 0,
+  allowLateCover: true,
+  maxLateCoverMinutes: 120,
+  coverMinutePoolEnabled: true,
   allowedOfficeIps: "",
   missedCheckoutReminderMinutes: 60,
   secondFourthSaturdayOff: true,
@@ -218,6 +221,9 @@ function resolveEffectiveRules(workspaceSettings = DEFAULT_SETTINGS, assignedShi
     officeEndTime: shift.endTime || workspaceSettings.officeEndTime,
     lateGraceMinutes: Number(shift.lateGraceMinutes ?? workspaceSettings.lateGraceMinutes),
     dailyHoursCap: Number(shift.dailyHoursCap ?? workspaceSettings.dailyHoursCap),
+    allowLateCover: workspaceSettings.allowLateCover !== false,
+    maxLateCoverMinutes: Number(workspaceSettings.maxLateCoverMinutes ?? 120),
+    coverMinutePoolEnabled: workspaceSettings.coverMinutePoolEnabled !== false,
     shiftId: shift.id || null,
     shiftName: shift.name || "Custom Shift",
     shiftType: shift.shiftType || "DAY",
@@ -277,6 +283,124 @@ function computeOvertimeAndDeficit(netWorkMinutes, dailyHoursCap = DEFAULT_SETTI
     overtimeMinutes: Math.max(0, safeNet - targetMinutes),
     deficitMinutes: Math.max(0, targetMinutes - safeNet),
   };
+}
+
+function computeLateByMinutes(checkInAt, settings = DEFAULT_SETTINGS) {
+  if (!checkInAt || !isLateCheckIn(checkInAt, settings)) return 0;
+  const timezone = settings.timezone || DEFAULT_SETTINGS.timezone;
+  const localTime = formatTimeInTimezone(checkInAt, timezone);
+  const [hour, minute, second] = localTime.split(":").map(Number);
+  const checkInSeconds = hour * 3600 + minute * 60 + second;
+
+  const [startHour, startMinute] = String(settings.officeStartTime || DEFAULT_SETTINGS.officeStartTime)
+    .split(":")
+    .map(Number);
+  const startSeconds = (startHour * 60 + startMinute) * 60;
+  const diffSeconds = checkInSeconds - startSeconds;
+  if (diffSeconds <= 0) return 0;
+  return Math.max(1, Math.round(diffSeconds / 60));
+}
+
+function summarizeWorkModes(sessions = [], fallbackMode = "WFO") {
+  const modes = [];
+  for (const s of sessions) {
+    if (!s || (s.sessionType && s.sessionType !== "WORK")) continue;
+    const mode = s.workMode || fallbackMode || "WFO";
+    if (!modes.includes(mode)) modes.push(mode);
+  }
+  return modes.length ? modes.join("+") : fallbackMode || "WFO";
+}
+
+function evaluateLateCover({
+  firstCheckInAt,
+  workMinutes = 0,
+  settings = DEFAULT_SETTINGS,
+  now = new Date(),
+  hasOpenSession = false,
+}) {
+  const targetMinutes = Math.max(0, Math.round(Number(settings.dailyHoursCap || 8) * 60));
+  const safeWork = Math.max(0, Number(workMinutes || 0));
+  const lateByMinutes = computeLateByMinutes(firstCheckInAt, settings);
+
+  if (lateByMinutes <= 0) {
+    return {
+      isLate: false,
+      lateByMinutes: 0,
+      lateCoveredMinutes: 0,
+      remainingCoverMinutes: 0,
+      coverStatus: "NONE",
+      coverEligible: false,
+      targetMinutes,
+      suggestedCoverOutAt: null,
+    };
+  }
+
+  const allowCover = settings.allowLateCover !== false;
+  const maxLate = Number(settings.maxLateCoverMinutes ?? 120);
+  const coverEligible = allowCover && (maxLate === 0 || lateByMinutes <= maxLate);
+
+  if (!coverEligible) {
+    return {
+      isLate: true,
+      lateByMinutes,
+      lateCoveredMinutes: 0,
+      remainingCoverMinutes: 0,
+      coverStatus: "UNCOVERED",
+      coverEligible: false,
+      targetMinutes,
+      suggestedCoverOutAt: null,
+    };
+  }
+
+  const shortFromTarget = Math.max(0, targetMinutes - safeWork);
+  const lateCoveredMinutes = Math.max(0, Math.min(lateByMinutes, lateByMinutes - shortFromTarget));
+
+  let coverStatus = "UNCOVERED";
+  if (safeWork >= targetMinutes) {
+    coverStatus = "COVERED";
+  } else if (lateCoveredMinutes > 0) {
+    coverStatus = "PARTIAL";
+  }
+
+  let suggestedCoverOutAt = null;
+  if (shortFromTarget > 0) {
+    const anchorMs = hasOpenSession
+      ? new Date(now).getTime()
+      : firstCheckInAt
+        ? new Date(firstCheckInAt).getTime() + targetMinutes * 60000
+        : null;
+    if (anchorMs) {
+      suggestedCoverOutAt = new Date(
+        hasOpenSession ? anchorMs + shortFromTarget * 60000 : anchorMs
+      ).toISOString();
+    }
+  }
+
+  return {
+    isLate: true,
+    lateByMinutes,
+    lateCoveredMinutes,
+    remainingCoverMinutes: shortFromTarget,
+    coverStatus,
+    coverEligible: true,
+    targetMinutes,
+    suggestedCoverOutAt,
+  };
+}
+
+function isSessionStaleAcrossDay(checkInAt, now = new Date(), effectiveRules = DEFAULT_SETTINGS) {
+  if (!checkInAt) return true;
+  const tz = effectiveRules?.timezone || DEFAULT_SETTINGS.timezone;
+  const sessionDate = formatDateInTimezone(checkInAt, tz);
+  const todayDate = formatDateInTimezone(now, tz);
+  if (sessionDate >= todayDate) return false;
+
+  const elapsedHours = (new Date(now).getTime() - new Date(checkInAt).getTime()) / 3600000;
+  if (!Number.isFinite(elapsedHours) || elapsedHours > 16) return true;
+
+  const localHour = Number(String(formatTimeInTimezone(now, tz) || "00").slice(0, 2));
+  const cutoffHour = effectiveRules?.isNightShift ? 12 : 5;
+  return localHour >= cutoffHour;
 }
 
 function extractClientIp(req) {
@@ -574,9 +698,14 @@ function computeAttendanceStats({
   let totalHalfDays = 0;
   let totalLeaves = 0;
   let lateCount = 0;
+  let coverCount = 0;
+  let partialCoverCount = 0;
   let earlyOutCount = 0;
   let compOffEarned = 0;
   let totalOvertimeMinutes = 0;
+  let totalDeficitMinutes = 0;
+  let totalLateByMinutes = 0;
+  let totalLateCoveredMinutes = 0;
   let totalBreakMinutes = 0;
   let totalNetMinutes = 0;
   let attendedWithCheckIn = 0;
@@ -584,10 +713,16 @@ function computeAttendanceStats({
 
   for (const record of records) {
     const status = record.status;
-    if (status === "PRESENT") totalPresent += 1;
-    else if (status === "LATE") {
+    const coverStatus = record.coverStatus || "NONE";
+    if (status === "PRESENT") {
       totalPresent += 1;
-      lateCount += 1;
+      if (coverStatus === "COVERED") coverCount += 1;
+      else if (coverStatus === "PARTIAL") partialCoverCount += 1;
+    } else if (status === "LATE") {
+      totalPresent += 1;
+      if (coverStatus === "COVERED") coverCount += 1;
+      else if (coverStatus === "PARTIAL") partialCoverCount += 1;
+      else lateCount += 1;
     } else if (status === "HALF_DAY") {
       totalHalfDays += 1;
     } else if (status === "LEAVE") {
@@ -599,6 +734,9 @@ function computeAttendanceStats({
     if (record.isEarlyOut) earlyOutCount += 1;
     if (record.isCompOffEligible) compOffEarned += 1;
     totalOvertimeMinutes += Number(record.overtimeMinutes || 0);
+    totalDeficitMinutes += Number(record.deficitMinutes || 0);
+    totalLateByMinutes += Number(record.lateByMinutes || 0);
+    totalLateCoveredMinutes += Number(record.lateCoveredMinutes || 0);
     totalBreakMinutes += Number(record.breakMinutes || 0);
     totalNetMinutes += Number(record.totalMinutes || 0);
 
@@ -681,11 +819,21 @@ function computeAttendanceStats({
     totalHalfDays,
     totalLeaves,
     lateCount,
+    coverCount,
+    partialCoverCount,
     earlyOutCount,
     compOffEarned,
     lateToHalfDayThreshold: lateThreshold,
     latePenaltyHalfDays,
     totalOvertimeMinutes,
+    totalDeficitMinutes,
+    totalLateByMinutes,
+    totalLateCoveredMinutes,
+    netMinuteBalance:
+      settings.coverMinutePoolEnabled !== false
+        ? totalOvertimeMinutes - totalDeficitMinutes
+        : -totalDeficitMinutes,
+    coverMinutePoolEnabled: settings.coverMinutePoolEnabled !== false,
     totalBreakMinutes,
     totalNetMinutes,
     weeklyHours,
@@ -694,7 +842,9 @@ function computeAttendanceStats({
     totalWeeklyRawMinutes: weeklyRawMinutes,
     weeklyBreakMinutes,
     monthlyDistribution: {
-      PRESENT: Math.max(0, totalPresent - lateCount),
+      PRESENT: Math.max(0, totalPresent - lateCount - coverCount - partialCoverCount),
+      COVER: coverCount,
+      PARTIAL_COVER: partialCoverCount,
       LATE: lateCount,
       HALF_DAY: totalHalfDays,
       LEAVE: totalLeaves,
@@ -747,6 +897,10 @@ module.exports = {
   computeDurationMinutes,
   capDailyMinutes,
   computeOvertimeAndDeficit,
+  computeLateByMinutes,
+  summarizeWorkModes,
+  evaluateLateCover,
+  isSessionStaleAcrossDay,
   extractClientIp,
   isOfficeIpVerified,
   isWifiSsidVerified,

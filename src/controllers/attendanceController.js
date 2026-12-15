@@ -22,6 +22,10 @@ const {
   computeDurationMinutes,
   capDailyMinutes,
   computeOvertimeAndDeficit,
+  computeLateByMinutes,
+  summarizeWorkModes,
+  evaluateLateCover,
+  isSessionStaleAcrossDay,
   extractClientIp,
   isOfficeIpVerified,
   isWifiSsidVerified,
@@ -201,14 +205,27 @@ async function syncRecordSummary(record, effectiveRules, transaction) {
     workMinutes,
     effectiveRules.dailyHoursCap
   );
+  const workModesSummary = summarizeWorkModes(workSessions, record.workMode || "WFO");
+  const coverEval = evaluateLateCover({
+    firstCheckInAt,
+    workMinutes,
+    settings: effectiveRules,
+    hasOpenSession,
+  });
   const isEarlyOut =
     !hasOpenSession && lastCheckOutAt
-      ? isEarlyCheckOut(lastCheckOutAt, effectiveRules)
+      ? isEarlyCheckOut(lastCheckOutAt, effectiveRules) && deficitMinutes > 0
       : false;
 
   let nextStatus = record.status;
   if (nextStatus === "ABSENT" || nextStatus === "PRESENT" || nextStatus === "LATE") {
-    nextStatus = isLateCheckIn(firstCheckInAt, effectiveRules) ? "LATE" : "PRESENT";
+    if (!isLateCheckIn(firstCheckInAt, effectiveRules)) {
+      nextStatus = "PRESENT";
+    } else if (coverEval.coverStatus === "COVERED" || coverEval.coverStatus === "PARTIAL") {
+      nextStatus = "PRESENT";
+    } else {
+      nextStatus = "LATE";
+    }
   }
 
   const allowances = computeShiftAllowances({
@@ -229,6 +246,10 @@ async function syncRecordSummary(record, effectiveRules, transaction) {
       breakMinutes,
       overtimeMinutes,
       deficitMinutes: hasOpenSession ? 0 : deficitMinutes,
+      lateByMinutes: coverEval.lateByMinutes,
+      lateCoveredMinutes: coverEval.lateCoveredMinutes,
+      coverStatus: coverEval.coverStatus,
+      workModesSummary,
       isEarlyOut,
       status: nextStatus,
       shiftId: effectiveRules.shiftId || record.shiftId || null,
@@ -261,13 +282,22 @@ function formatTodayPayload(record, sessions, activeSession, effectiveRules, pre
   const liveWorkMinutes = closedWorkMinutes + (activeSession && !isOnBreak ? openMinutes : 0);
   const liveBreakMinutes = closedBreakMinutes + (isOnBreak ? openMinutes : 0);
   const cappedLiveMinutes = capDailyMinutes(liveWorkMinutes, effectiveRules.dailyHoursCap);
-  const { overtimeMinutes } = computeOvertimeAndDeficit(liveWorkMinutes, effectiveRules.dailyHoursCap);
+  const { overtimeMinutes, deficitMinutes } = computeOvertimeAndDeficit(liveWorkMinutes, effectiveRules.dailyHoursCap);
+  const workModesSummary = summarizeWorkModes(sessions, record?.workMode || pref.preferredWorkMode || "WFO");
+  const coverEval = evaluateLateCover({
+    firstCheckInAt: record?.firstCheckInAt || null,
+    workMinutes: liveWorkMinutes,
+    settings: effectiveRules,
+    now,
+    hasOpenSession: isCheckedIn,
+  });
 
   return {
     todayDate,
     timezone: effectiveRules.timezone,
     status: record ? record.status : "ABSENT",
     workMode: record?.workMode || pref.preferredWorkMode || "WFO",
+    workModesSummary,
     preferredWorkMode: pref.preferredWorkMode || "WFO",
     isCheckedIn,
     isOnBreak,
@@ -279,6 +309,12 @@ function formatTodayPayload(record, sessions, activeSession, effectiveRules, pre
     grossMinutes: liveWorkMinutes + liveBreakMinutes,
     cappedMinutes: cappedLiveMinutes,
     overtimeMinutes,
+    deficitMinutes: isCheckedIn ? 0 : deficitMinutes,
+    lateByMinutes: coverEval.lateByMinutes,
+    lateCoveredMinutes: coverEval.lateCoveredMinutes,
+    remainingCoverMinutes: coverEval.remainingCoverMinutes,
+    coverStatus: coverEval.coverStatus,
+    suggestedCoverOutAt: coverEval.suggestedCoverOutAt,
     isEarlyOut: Boolean(record?.isEarlyOut),
     isCompOffEligible: Boolean(record?.isCompOffEligible),
     ipVerified: Boolean(record?.ipVerified),
@@ -334,7 +370,7 @@ function formatTodayPayload(record, sessions, activeSession, effectiveRules, pre
 
 async function closeStaleOpenSessions(user, effectiveRules, todayDate, transaction) {
   try {
-    const tz = effectiveRules?.timezone || DEFAULT_SETTINGS.timezone;
+    const now = new Date();
     const openSessions = await AttendanceSession.findAll({
       where: { userId: user.id, checkOutAt: null },
       order: [["checkInAt", "ASC"]],
@@ -342,7 +378,7 @@ async function closeStaleOpenSessions(user, effectiveRules, todayDate, transacti
     });
     const stale = openSessions.filter((session) => {
       if (!session || session.checkOutAt) return false;
-      return formatDateInTimezone(session.checkInAt, tz) < todayDate;
+      return isSessionStaleAcrossDay(session.checkInAt, now, effectiveRules);
     });
     if (!stale.length) return [];
 
@@ -453,18 +489,45 @@ async function fetchTodayState(user, transaction) {
   );
   pref.todaysBirthdays = todaysBirthdays;
 
-  const sessions = record
+  const now = new Date();
+  let effectiveRecord = record;
+  let effectiveDate = todayDate;
+
+  let sessions = effectiveRecord
     ? await AttendanceSession.findAll({
-        where: { attendanceRecordId: record.id },
+        where: { attendanceRecordId: effectiveRecord.id },
         order: [["checkInAt", "ASC"]],
         transaction,
       })
     : [];
 
-  // Only treat an open session from today as currently checked in (never carry yesterday's open punch across days).
-  const activeSession = sessions.find((session) => !session.checkOutAt) || null;
+  let activeSession = sessions.find((session) => !session.checkOutAt) || null;
 
-  return formatTodayPayload(record, sessions, activeSession, effectiveRules, pref, todayDate, holidayInfo, missedCheckOut);
+  if (!activeSession) {
+    const openCandidates = await AttendanceSession.findAll({
+      where: { userId: user.id, checkOutAt: null },
+      order: [["checkInAt", "DESC"]],
+      transaction,
+    });
+    const crossMidnightOpen = openCandidates.find(
+      (s) => s && !s.checkOutAt && !isSessionStaleAcrossDay(s.checkInAt, now, effectiveRules)
+    );
+    if (crossMidnightOpen && crossMidnightOpen.attendanceRecordId) {
+      const openRec = await AttendanceRecord.findByPk(crossMidnightOpen.attendanceRecordId, { transaction });
+      if (openRec) {
+        effectiveRecord = openRec;
+        effectiveDate = String(openRec.attendanceDate || todayDate);
+        sessions = await AttendanceSession.findAll({
+          where: { attendanceRecordId: openRec.id },
+          order: [["checkInAt", "ASC"]],
+          transaction,
+        });
+        activeSession = sessions.find((session) => !session.checkOutAt) || crossMidnightOpen;
+      }
+    }
+  }
+
+  return formatTodayPayload(effectiveRecord, sessions, activeSession, effectiveRules, pref, effectiveDate, holidayInfo, missedCheckOut);
 }
 
 async function getToday(req, res) {
@@ -475,6 +538,76 @@ async function getToday(req, res) {
     console.error("Get today attendance error:", error);
     return res.status(500).json({ success: false, message: "Unable to load today's attendance." });
   }
+}
+
+async function validateWorkModeChecks({
+  workMode,
+  clientIp,
+  wifiSsid,
+  latitude,
+  longitude,
+  workspaceSettings,
+  userDepartment,
+  transaction,
+}) {
+  const ipMatched = isOfficeIpVerified(clientIp, workspaceSettings.allowedOfficeIps);
+  const wifiMatched = isWifiSsidVerified(wifiSsid, workspaceSettings.allowedWifiSsids);
+  const ipVerified = workMode === "WFO" && ipMatched && wifiMatched;
+
+  if (
+    workMode === "WFO" &&
+    workspaceSettings.ipRestrictionEnabled &&
+    !ipVerified &&
+    workspaceSettings.ipRestrictionMode === "BLOCK"
+  ) {
+    return { blocked: { error: "IP_RESTRICTION_BLOCKED", clientIp } };
+  }
+
+  const geoSites = GeoFenceLocation
+    ? await GeoFenceLocation.findAll({ where: { isActive: true }, transaction, raw: true })
+    : [];
+  const geoEval = evaluateGeoFence({
+    latitude,
+    longitude,
+    workMode,
+    sites: geoSites,
+    settings: workspaceSettings,
+    userDepartment,
+  });
+
+  if (geoEval.required && !geoEval.geoVerified && workspaceSettings.geoFenceEnforcement === "BLOCK") {
+    return {
+      blocked: {
+        error: "GEO_FENCE_BLOCKED",
+        geoStatus: geoEval.geoStatus,
+        distanceMeters: geoEval.distanceMeters,
+        matchedSiteName: geoEval.matchedSiteName,
+      },
+    };
+  }
+
+  return { blocked: null, ipVerified, geoEval };
+}
+
+function sendBlockedWorkModeResponse(res, outcome, actionLabel = "Check-in") {
+  if (outcome?.error === "IP_RESTRICTION_BLOCKED") {
+    return res.status(403).json({
+      success: false,
+      code: "IP_RESTRICTION_BLOCKED",
+      message: `${actionLabel} blocked: Your network (${outcome.clientIp || "unknown"}) is not on the approved office Wi-Fi / IP list.`,
+    });
+  }
+  if (outcome?.error === "GEO_FENCE_BLOCKED") {
+    return res.status(403).json({
+      success: false,
+      code: "GEO_FENCE_BLOCKED",
+      message:
+        outcome.geoStatus === "NO_GPS"
+          ? `${actionLabel} blocked: GPS location is required to verify you are inside an approved geo-fence.`
+          : `${actionLabel} blocked: You are ${outcome.distanceMeters}m away from ${outcome.matchedSiteName || "office"} (outside allowed geo-fence).`,
+    });
+  }
+  return null;
 }
 
 async function checkIn(req, res) {
@@ -497,7 +630,7 @@ async function checkIn(req, res) {
     const outcome = await db.sequelize.transaction(async (transaction) => {
       const workspaceSettings = await loadSettings(transaction);
       const { pref, effectiveRules } = await loadEffectiveRulesForUser(req.user, workspaceSettings, transaction);
-      const workMode = req.body?.workMode || pref.preferredWorkMode || "WFO";
+      const workMode = source === "AUTO" ? "WFO" : req.body?.workMode || pref.preferredWorkMode || "WFO";
       const todayDate = formatDateInTimezone(now, effectiveRules.timezone);
 
       await closeStaleOpenSessions(req.user, effectiveRules, todayDate, transaction);
@@ -507,45 +640,22 @@ async function checkIn(req, res) {
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
-      if (openSession && formatDateInTimezone(openSession.checkInAt, effectiveRules.timezone) === todayDate) {
+      if (openSession && !isSessionStaleAcrossDay(openSession.checkInAt, now, effectiveRules)) {
         return { error: openSession.sessionType === "BREAK" ? "ON_BREAK" : "ALREADY_CHECKED_IN" };
       }
 
-      // 1. Live IP / Wi-Fi Verification
-      const ipMatched = isOfficeIpVerified(clientIp, workspaceSettings.allowedOfficeIps);
-      const wifiMatched = isWifiSsidVerified(wifiSsid, workspaceSettings.allowedWifiSsids);
-      const ipVerified = workMode === "WFO" && ipMatched && wifiMatched;
-
-      if (
-        workMode === "WFO" &&
-        workspaceSettings.ipRestrictionEnabled &&
-        !ipVerified &&
-        workspaceSettings.ipRestrictionMode === "BLOCK"
-      ) {
-        return { error: "IP_RESTRICTION_BLOCKED", clientIp };
-      }
-
-      // 2. Geo-Fencing & GPS Verification
-      const geoSites = GeoFenceLocation
-        ? await GeoFenceLocation.findAll({ where: { isActive: true }, transaction, raw: true })
-        : [];
-      const geoEval = evaluateGeoFence({
+      const modeCheck = await validateWorkModeChecks({
+        workMode,
+        clientIp,
+        wifiSsid,
         latitude,
         longitude,
-        workMode,
-        sites: geoSites,
-        settings: workspaceSettings,
+        workspaceSettings,
         userDepartment: req.user.department,
+        transaction,
       });
-
-      if (geoEval.required && !geoEval.geoVerified && workspaceSettings.geoFenceEnforcement === "BLOCK") {
-        return {
-          error: "GEO_FENCE_BLOCKED",
-          geoStatus: geoEval.geoStatus,
-          distanceMeters: geoEval.distanceMeters,
-          matchedSiteName: geoEval.matchedSiteName,
-        };
-      }
+      if (modeCheck.blocked) return modeCheck.blocked;
+      const { ipVerified, geoEval } = modeCheck;
 
       // 3. Selfie / Face Verification
       const selfieMode = workspaceSettings.selfieRequiredMode || "ALL";
@@ -697,6 +807,8 @@ async function checkIn(req, res) {
         { transaction }
       );
 
+      await syncRecordSummary(record, effectiveRules, transaction);
+
       postCommitContext = {
         becameLateFirstCheckIn,
         todayDate,
@@ -725,22 +837,8 @@ async function checkIn(req, res) {
         message: "You are already checked in. Please check out or take a break.",
       });
     }
-    if (outcome?.error === "IP_RESTRICTION_BLOCKED") {
-      return res.status(403).json({
-        success: false,
-        code: "IP_RESTRICTION_BLOCKED",
-        message: `Check-in blocked: Your network (${outcome.clientIp || "unknown"}) is not on the approved office Wi-Fi / IP list.`,
-      });
-    }
-    if (outcome?.error === "GEO_FENCE_BLOCKED") {
-      return res.status(403).json({
-        success: false,
-        code: "GEO_FENCE_BLOCKED",
-        message:
-          outcome.geoStatus === "NO_GPS"
-            ? "Check-in blocked: GPS location is required to verify you are inside an approved geo-fence."
-            : `Check-in blocked: You are ${outcome.distanceMeters}m away from ${outcome.matchedSiteName || "office"} (outside allowed geo-fence).`,
-      });
+    if (outcome?.error === "IP_RESTRICTION_BLOCKED" || outcome?.error === "GEO_FENCE_BLOCKED") {
+      return sendBlockedWorkModeResponse(res, outcome, "Check-in");
     }
     if (outcome?.error === "SELFIE_REQUIRED") {
       return res.status(400).json({
@@ -1090,6 +1188,146 @@ async function checkOut(req, res) {
   }
 }
 
+async function switchWorkMode(req, res) {
+  try {
+    const nextMode = req.body?.workMode;
+    const notes = req.body?.notes || null;
+    const locationLabel = req.body?.locationLabel || null;
+    const latitude = req.body?.latitude ?? null;
+    const longitude = req.body?.longitude ?? null;
+    const gpsAccuracyMeters = req.body?.gpsAccuracyMeters ?? null;
+    const wifiSsid = req.body?.wifiSsid || null;
+    const clientIp = extractClientIp(req);
+    const now = new Date();
+
+    const outcome = await db.sequelize.transaction(async (transaction) => {
+      const workspaceSettings = await loadSettings(transaction);
+      const { effectiveRules } = await loadEffectiveRulesForUser(req.user, workspaceSettings, transaction);
+      const todayDate = formatDateInTimezone(now, effectiveRules.timezone);
+
+      await closeStaleOpenSessions(req.user, effectiveRules, todayDate, transaction);
+
+      const openSession = await AttendanceSession.findOne({
+        where: { userId: req.user.id, checkOutAt: null },
+        order: [["checkInAt", "DESC"]],
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      if (!openSession) {
+        return { error: "NOT_CHECKED_IN" };
+      }
+
+      if (openSession.workMode === nextMode) {
+        const state = await fetchTodayState(req.user, transaction);
+        return { unchanged: true, state };
+      }
+
+      const modeCheck = await validateWorkModeChecks({
+        workMode: nextMode,
+        clientIp,
+        wifiSsid,
+        latitude,
+        longitude,
+        workspaceSettings,
+        userDepartment: req.user.department,
+        transaction,
+      });
+      if (modeCheck.blocked) return modeCheck.blocked;
+      const { ipVerified, geoEval } = modeCheck;
+
+      if (openSession.sessionType === "BREAK") {
+        await openSession.update({ workMode: nextMode }, { transaction });
+      } else {
+        await openSession.update(
+          {
+            checkOutAt: now,
+            durationMinutes: computeClosedSessionMinutes(openSession.checkInAt, now, "WORK"),
+          },
+          { transaction }
+        );
+
+        await AttendanceSession.create(
+          {
+            attendanceRecordId: openSession.attendanceRecordId,
+            userId: req.user.id,
+            sessionType: "WORK",
+            workMode: nextMode,
+            checkInAt: now,
+            checkOutAt: null,
+            durationMinutes: 0,
+            source: "MANUAL",
+            checkInIp: clientIp,
+            locationLabel: locationLabel || geoEval.matchedSiteName || null,
+            latitude,
+            longitude,
+            gpsAccuracyMeters,
+            gpsDistanceMeters: geoEval.distanceMeters,
+            geoVerified: geoEval.geoVerified,
+            geoStatus: geoEval.geoStatus,
+            matchedSiteName: geoEval.matchedSiteName,
+            wifiSsid,
+            ipVerified,
+            notes,
+          },
+          { transaction }
+        );
+      }
+
+      const record = await AttendanceRecord.findByPk(openSession.attendanceRecordId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (record) {
+        await record.update(
+          {
+            workMode: nextMode,
+            ...(locationLabel || geoEval.matchedSiteName
+              ? { locationLabel: locationLabel || geoEval.matchedSiteName }
+              : {}),
+            ...(latitude !== null && longitude !== null
+              ? {
+                  gpsDistanceMeters: geoEval.distanceMeters,
+                  geoVerified: geoEval.geoVerified,
+                  geoStatus: geoEval.geoStatus,
+                  matchedSiteName: geoEval.matchedSiteName,
+                }
+              : {}),
+            ...(wifiSsid ? { wifiSsid } : {}),
+          },
+          { transaction }
+        );
+        await syncRecordSummary(record, effectiveRules, transaction);
+      }
+
+      const state = await fetchTodayState(req.user, transaction);
+      return { unchanged: false, state };
+    });
+
+    if (outcome?.error === "NOT_CHECKED_IN") {
+      return res.status(409).json({
+        success: false,
+        message: "You must be checked in to switch work mode.",
+      });
+    }
+    if (outcome?.error === "IP_RESTRICTION_BLOCKED" || outcome?.error === "GEO_FENCE_BLOCKED") {
+      return sendBlockedWorkModeResponse(res, outcome, "Mode switch");
+    }
+
+    const modeName = nextMode === "WFO" ? "Office (WFO)" : nextMode === "WFH" ? "Home (WFH)" : "Field";
+    return res.status(200).json({
+      success: true,
+      message: outcome.unchanged
+        ? `Already working in ${modeName} mode.`
+        : `Switched to ${modeName} mode without checking out.`,
+      data: outcome.state,
+    });
+  } catch (error) {
+    console.error("Switch work mode error:", error);
+    return res.status(500).json({ success: false, message: "Unable to switch work mode." });
+  }
+}
+
 async function getCalendar(req, res) {
   try {
     const workspaceSettings = await loadSettings();
@@ -1275,11 +1513,16 @@ async function exportRecordsCsv(req, res) {
       "Date",
       "Day",
       "Status",
+      "Cover Status",
       "Work Mode",
+      "Modes",
       "Check In",
       "Check Out",
       "Net Work (min)",
       "Break (min)",
+      "Late By (min)",
+      "Covered (min)",
+      "Short / Deficit (min)",
       "Overtime (min)",
       "Early Out",
       "Capped Hours",
@@ -1302,11 +1545,16 @@ async function exportRecordsCsv(req, res) {
           record.attendanceDate,
           dayLabel,
           record.status,
+          record.coverStatus || "NONE",
           record.workMode || "WFO",
+          record.workModesSummary || record.workMode || "WFO",
           checkInStr,
           checkOutStr,
           record.totalMinutes,
           record.breakMinutes || 0,
+          record.lateByMinutes || 0,
+          record.lateCoveredMinutes || 0,
+          record.deficitMinutes || 0,
           record.overtimeMinutes || 0,
           record.isEarlyOut ? "Yes" : "No",
           (capped / 60).toFixed(2),
@@ -1992,7 +2240,8 @@ async function assignUserShift(req, res) {
 async function getTeamOverview(req, res) {
   try {
     const settings = await loadSettings();
-    const todayDate = formatDateInTimezone(new Date(), settings.timezone);
+    const tz = settings.timezone || DEFAULT_SETTINGS.timezone;
+    const todayDate = formatDateInTimezone(new Date(), tz);
     const selectedDate = req.validatedQuery?.date || todayDate;
     const month = req.validatedQuery?.month || selectedDate.slice(0, 7);
     const { startDate, endDate } = monthRange(month);
@@ -2129,21 +2378,31 @@ async function getTeamOverview(req, res) {
       if (!monthSummaryByUser.has(uid)) {
         monthSummaryByUser.set(uid, {
           presentDays: 0,
+          coverDays: 0,
+          partialCoverDays: 0,
           lateDays: 0,
           leaveDays: 0,
           halfDays: 0,
           overtimeMinutes: 0,
+          deficitMinutes: 0,
           totalMinutes: 0,
         });
       }
       const entry = monthSummaryByUser.get(uid);
-      if (record.status === "PRESENT") entry.presentDays += 1;
-      else if (record.status === "LATE") {
+      const cStatus = record.coverStatus || "NONE";
+      if (record.status === "PRESENT") {
         entry.presentDays += 1;
-        entry.lateDays += 1;
+        if (cStatus === "COVERED") entry.coverDays += 1;
+        else if (cStatus === "PARTIAL") entry.partialCoverDays += 1;
+      } else if (record.status === "LATE") {
+        entry.presentDays += 1;
+        if (cStatus === "COVERED") entry.coverDays += 1;
+        else if (cStatus === "PARTIAL") entry.partialCoverDays += 1;
+        else entry.lateDays += 1;
       } else if (record.status === "LEAVE") entry.leaveDays += 1;
       else if (record.status === "HALF_DAY") entry.halfDays += 1;
       entry.overtimeMinutes += Number(record.overtimeMinutes || 0);
+      entry.deficitMinutes += Number(record.deficitMinutes || 0);
       entry.totalMinutes += capDailyMinutes(record.totalMinutes, settings.dailyHoursCap);
       entry.totalAllowanceAmount = Number(
         ((entry.totalAllowanceAmount || 0) + Number(record.totalAllowanceAmount || 0)).toFixed(2)
@@ -2155,6 +2414,8 @@ async function getTeamOverview(req, res) {
       checkedInNow: 0,
       onBreakNow: 0,
       present: 0,
+      covered: 0,
+      partialCover: 0,
       late: 0,
       onLeave: 0,
       halfDay: 0,
@@ -2171,29 +2432,54 @@ async function getTeamOverview(req, res) {
       const effective = resolveEffectiveRules(settings, assignedShift, deptShift);
 
       const status = dayRecord?.status || "ABSENT";
+      const coverStatus = dayRecord?.coverStatus || "NONE";
       const isOnBreak = Boolean(openSession && openSession.sessionType === "BREAK");
       if (openSession && !isOnBreak) summary.checkedInNow += 1;
       if (isOnBreak) summary.onBreakNow += 1;
-      if (status === "PRESENT") summary.present += 1;
-      else if (status === "LATE") summary.late += 1;
-      else if (status === "LEAVE") summary.onLeave += 1;
+      if (status === "PRESENT") {
+        summary.present += 1;
+        if (coverStatus === "COVERED") summary.covered += 1;
+        else if (coverStatus === "PARTIAL") summary.partialCover += 1;
+      } else if (status === "LATE") {
+        if (coverStatus === "COVERED") {
+          summary.present += 1;
+          summary.covered += 1;
+        } else if (coverStatus === "PARTIAL") {
+          summary.present += 1;
+          summary.partialCover += 1;
+        } else {
+          summary.late += 1;
+        }
+      } else if (status === "LEAVE") summary.onLeave += 1;
       else if (status === "HALF_DAY") summary.halfDay += 1;
       else summary.absent += 1;
 
       const monthly = monthSummaryByUser.get(uid) || {
         presentDays: 0,
+        coverDays: 0,
+        partialCoverDays: 0,
         lateDays: 0,
         leaveDays: 0,
         halfDays: 0,
         overtimeMinutes: 0,
+        deficitMinutes: 0,
         totalMinutes: 0,
       };
+      const netBalanceMinutes =
+        settings.coverMinutePoolEnabled !== false
+          ? monthly.overtimeMinutes - monthly.deficitMinutes
+          : -monthly.deficitMinutes;
 
       return {
         ...member,
         date: selectedDate,
         status,
+        coverStatus,
+        lateByMinutes: Number(dayRecord?.lateByMinutes || 0),
+        lateCoveredMinutes: Number(dayRecord?.lateCoveredMinutes || 0),
+        deficitMinutes: Number(dayRecord?.deficitMinutes || 0),
         workMode: openSession?.workMode || dayRecord?.workMode || pref?.preferredWorkMode || "WFO",
+        workModesSummary: dayRecord?.workModesSummary || openSession?.workMode || dayRecord?.workMode || pref?.preferredWorkMode || "WFO",
         ipVerified: Boolean(dayRecord?.ipVerified),
         geoVerified: Boolean(openSession?.geoVerified ?? dayRecord?.geoVerified),
         geoStatus: openSession?.geoStatus || dayRecord?.geoStatus || "NOT_REQUIRED",
@@ -2217,6 +2503,7 @@ async function getTeamOverview(req, res) {
         notes: dayRecord?.notes || null,
         monthly: {
           ...monthly,
+          netBalanceMinutes,
           hours: Number((monthly.totalMinutes / 60).toFixed(1)),
           overtimeHours: Number((monthly.overtimeMinutes / 60).toFixed(1)),
           tasksCompleted: taskCountByUser.get(uid) || 0,
@@ -2870,6 +3157,7 @@ module.exports = {
   startBreak,
   endBreak,
   checkOut,
+  switchWorkMode,
   getCalendar,
   getRecords,
   exportRecordsCsv,

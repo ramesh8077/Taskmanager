@@ -8,10 +8,18 @@
 require("dotenv").config();
 
 const host = process.env.DB_HOST || "localhost";
+const localHosts = ["localhost", "127.0.0.1", "::1"];
+const isProduction = process.env.NODE_ENV === "production";
+if (!isProduction && !localHosts.includes(host.toLowerCase())) {
+  throw new Error(
+    `Refusing to connect to remote database host "${host}" outside production. ` +
+      "Use a local MySQL database for development and tests.",
+  );
+}
 const sslEnabled =
   process.env.DB_SSL === "true" ||
   (process.env.DB_SSL !== "false" &&
-    !["localhost", "127.0.0.1", "::1"].includes(host));
+    !localHosts.includes(host.toLowerCase()));
 
 const dbConfig = {
   HOST: host,

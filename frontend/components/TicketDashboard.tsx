@@ -1124,7 +1124,7 @@ export default function TicketDashboard() {
 
                   <div className="grid gap-3 sm:grid-cols-2">
                     {viewTicket.project && (
-                      <a href={`/projects/${viewTicket.project.id}`} className={`rounded-2xl border p-4 hover:border-brand-500 ${dark ? "border-slate-700" : "border-slate-200"}`}>
+                      <a href={`/dashboard/projects/${viewTicket.project.id}`} className={`rounded-2xl border p-4 hover:border-brand-500 ${dark ? "border-slate-700" : "border-slate-200"}`}>
                         <span className={`block text-xs font-bold uppercase ${mutedClass}`}>Linked project</span>
                         <span className="mt-1 block font-semibold">{viewTicket.project.name || viewTicket.project.title || `Project #${viewTicket.project.id}`} ↗</span>
                       </a>

@@ -14,7 +14,8 @@ type TeamTab =
   | "leaves"
   | "holidays_shifts";
 type AttendanceStatus = "PRESENT" | "ABSENT" | "HALF_DAY" | "LEAVE" | "LATE";
-type PresenceFilter = "ALL" | "WORKING" | "ON_BREAK" | "LATE" | "LEAVE" | "ABSENT";
+type CoverStatus = "NONE" | "COVERED" | "PARTIAL" | "UNCOVERED";
+type PresenceFilter = "ALL" | "WORKING" | "ON_BREAK" | "COVERED" | "PARTIAL" | "LATE" | "LEAVE" | "ABSENT";
 
 interface TeamMemberRow {
   id: number;
@@ -25,7 +26,12 @@ interface TeamMemberRow {
   employeeId: string;
   date: string;
   status: AttendanceStatus;
+  coverStatus?: CoverStatus;
+  lateByMinutes?: number;
+  lateCoveredMinutes?: number;
+  deficitMinutes?: number;
   workMode: "WFO" | "WFH" | "FIELD";
+  workModesSummary?: string | null;
   ipVerified: boolean;
   geoVerified?: boolean;
   geoStatus?: string;
@@ -49,11 +55,16 @@ interface TeamMemberRow {
   notes: string | null;
   monthly: {
     presentDays: number;
+    coverDays?: number;
+    partialCoverDays?: number;
     lateDays: number;
     leaveDays: number;
     halfDays: number;
     hours: number;
     overtimeHours: number;
+    overtimeMinutes?: number;
+    deficitMinutes?: number;
+    netBalanceMinutes?: number;
     totalAllowanceAmount?: number;
     tasksCompleted: number;
     ticketsResolved: number;
@@ -66,6 +77,8 @@ interface TeamSummary {
   checkedInNow: number;
   onBreakNow: number;
   present: number;
+  covered?: number;
+  partialCover?: number;
   late: number;
   onLeave: number;
   halfDay: number;
@@ -146,6 +159,10 @@ function statusBadge(status: string) {
     case "PRESENT":
     case "APPROVED":
       return "border-emerald-500/40 bg-emerald-500/10 text-emerald-500";
+    case "COVER":
+      return "border-teal-500/45 bg-teal-500/10 text-teal-500";
+    case "PARTIAL_COVER":
+      return "border-orange-500/45 bg-orange-500/10 text-orange-500";
     case "LATE":
     case "PENDING":
     case "ON_BREAK":
@@ -164,6 +181,7 @@ export default function TeamAttendanceWorkspace() {
   const [tab, setTab] = useState<TeamTab>("overview");
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [presenceFilter, setPresenceFilter] = useState<PresenceFilter>("ALL");
+  const [roleFilter, setRoleFilter] = useState<string>("ALL");
   const [searchTerm, setSearchTerm] = useState("");
   const [timezone, setTimezone] = useState("Asia/Kolkata");
   const [summary, setSummary] = useState<TeamSummary | null>(null);
@@ -453,18 +471,27 @@ export default function TeamAttendanceWorkspace() {
 
   const filteredMembers = useMemo(() => {
     return members.filter((m) => {
+      if (roleFilter !== "ALL" && m.position !== roleFilter) return false;
       if (searchTerm) {
         const q = searchTerm.toLowerCase();
-        if (!m.name.toLowerCase().includes(q) && !m.department.toLowerCase().includes(q)) return false;
+        if (
+          !m.name.toLowerCase().includes(q) &&
+          !m.department.toLowerCase().includes(q) &&
+          !m.position.toLowerCase().includes(q)
+        )
+          return false;
       }
       if (presenceFilter === "WORKING") return m.isCheckedIn && !m.isOnBreak;
       if (presenceFilter === "ON_BREAK") return m.isOnBreak;
-      if (presenceFilter === "LATE") return m.status === "LATE";
+      if (presenceFilter === "COVERED") return m.coverStatus === "COVERED";
+      if (presenceFilter === "PARTIAL") return m.coverStatus === "PARTIAL";
+      if (presenceFilter === "LATE")
+        return m.status === "LATE" && m.coverStatus !== "COVERED" && m.coverStatus !== "PARTIAL";
       if (presenceFilter === "LEAVE") return m.status === "LEAVE";
       if (presenceFilter === "ABSENT") return m.status === "ABSENT";
       return true;
     });
-  }, [members, searchTerm, presenceFilter]);
+  }, [members, searchTerm, presenceFilter, roleFilter]);
 
   const pendingCorrectionsCount = corrections.filter((c) => c.status === "PENDING").length;
   const pendingLeavesCount = leaves.filter((l) => l.status === "PENDING").length;
@@ -498,11 +525,13 @@ export default function TeamAttendanceWorkspace() {
       </div>
 
       {summary && (
-        <div className="grid gap-2 grid-cols-3 sm:grid-cols-6">
+        <div className="grid gap-2 grid-cols-2 sm:grid-cols-4 lg:grid-cols-8">
           {[
             ["ALL", "Team", summary.totalMembers, "t-text-primary"],
             ["WORKING", "Working", summary.checkedInNow, "text-emerald-500"],
             ["ON_BREAK", "On Break", summary.onBreakNow, "text-amber-500"],
+            ["COVERED", "Cover", summary.covered || 0, "text-teal-500"],
+            ["PARTIAL", "Partial", summary.partialCover || 0, "text-orange-500"],
             ["LATE", "Late", summary.late, "text-amber-500"],
             ["LEAVE", "On Leave", summary.onLeave, "text-violet-500"],
             ["ABSENT", "Not Punched", summary.absent, "text-red-500"],
@@ -556,16 +585,38 @@ export default function TeamAttendanceWorkspace() {
           {tab === "overview" && (
             <div className="rounded-xl border t-border-subtle t-bg-card p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <input
-                  type="text"
-                  placeholder="Filter by member or department…"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="rounded-lg border t-border-subtle bg-[var(--surface-input)] px-2.5 py-1.5 text-xs t-text-primary w-64"
-                />
-                {presenceFilter !== "ALL" && (
-                  <button type="button" onClick={() => setPresenceFilter("ALL")} className="text-xs text-[var(--accent)] underline">
-                    Clear filter ({presenceFilter})
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="Filter by member, dept, or role…"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="rounded-lg border t-border-subtle bg-[var(--surface-input)] px-2.5 py-1.5 text-xs t-text-primary w-64"
+                  />
+                  <select
+                    aria-label="Filter by role"
+                    value={roleFilter}
+                    onChange={(e) => setRoleFilter(e.target.value)}
+                    className="rounded-lg border t-border-subtle bg-[var(--surface-input)] px-2.5 py-1.5 text-xs t-text-primary"
+                  >
+                    <option value="ALL">All Roles</option>
+                    <option value="MANAGER">Manager</option>
+                    <option value="SUB_MANAGER">Sub Manager</option>
+                    <option value="TEAM_LEAD">Team Lead</option>
+                    <option value="EMPLOYEE">Employee</option>
+                    <option value="INTERN">Intern</option>
+                  </select>
+                </div>
+                {(presenceFilter !== "ALL" || roleFilter !== "ALL") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPresenceFilter("ALL");
+                      setRoleFilter("ALL");
+                    }}
+                    className="text-xs text-[var(--accent)] underline"
+                  >
+                    Clear filters
                   </button>
                 )}
               </div>
@@ -588,32 +639,67 @@ export default function TeamAttendanceWorkspace() {
                         <td className="py-2 pr-3">
                           <p className="font-semibold t-text-primary">{member.name}</p>
                           <p className="text-[11px] t-text-muted">
-                            {member.department} · {member.shiftName}
+                            {member.position.replaceAll("_", " ")} · {member.department} · {member.shiftName}
                           </p>
                         </td>
                         <td className="py-2 pr-3">
                           <div className="flex flex-wrap items-center gap-1">
-                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusBadge(member.isOnBreak ? "ON_BREAK" : member.status)}`}>
-                              {member.isOnBreak ? "ON BREAK" : member.status.replace("_", " ")}
-                            </span>
+                            {(() => {
+                              const badgeKey = member.isOnBreak
+                                ? "ON_BREAK"
+                                : member.coverStatus === "COVERED"
+                                  ? "COVER"
+                                  : member.coverStatus === "PARTIAL"
+                                    ? "PARTIAL_COVER"
+                                    : member.status;
+                              const badgeLabel = member.isOnBreak
+                                ? "ON BREAK"
+                                : member.coverStatus === "COVERED"
+                                  ? "COVER"
+                                  : member.coverStatus === "PARTIAL"
+                                    ? "PARTIAL COVER"
+                                    : member.status.replace("_", " ");
+                              return (
+                                <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusBadge(badgeKey)}`}>
+                                  {badgeLabel}
+                                </span>
+                              );
+                            })()}
                             <span className="rounded border t-border-subtle px-1.5 py-0.5 text-[10px] t-text-secondary">
-                              {member.workMode}
+                              {member.workModesSummary || member.workMode}
                             </span>
                             {member.isCheckedIn && !member.isOnBreak && (
                               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" title="Live" />
                             )}
                           </div>
+                          {member.coverStatus === "COVERED" && (member.lateCoveredMinutes || 0) > 0 && (
+                            <p className="mt-0.5 text-[10px] text-teal-500">{member.lateCoveredMinutes}m covered</p>
+                          )}
+                          {member.coverStatus === "PARTIAL" && (
+                            <p className="mt-0.5 text-[10px] text-orange-500">
+                              {member.lateCoveredMinutes || 0}m/{member.lateByMinutes || 0}m · -{member.deficitMinutes || 0}m
+                            </p>
+                          )}
                         </td>
                         <td className="py-2 pr-3 t-text-secondary">
                           <p>{formatTime(member.firstCheckInAt, timezone)} – {formatTime(member.lastCheckOutAt, timezone)}</p>
                           <p className="text-[11px] t-text-muted">
                             {Math.floor(member.totalMinutes / 60)}h {member.totalMinutes % 60}m
                             {member.breakMinutes ? ` · ${member.breakMinutes}m brk` : ""}
+                            {member.overtimeMinutes ? ` · +${member.overtimeMinutes}m OT` : ""}
+                            {member.deficitMinutes ? ` · -${member.deficitMinutes}m short` : ""}
                           </p>
                         </td>
                         <td className="py-2 pr-3 t-text-secondary">
-                          {member.monthly.presentDays}P · {member.monthly.lateDays}L · {member.monthly.leaveDays}LV
-                          {member.monthly.halfDays > 0 ? ` · ${member.monthly.halfDays}HD` : ""}
+                          <p>
+                            {member.monthly.presentDays}P · {member.monthly.coverDays || 0}C · {member.monthly.partialCoverDays || 0}PC · {member.monthly.lateDays}L · {member.monthly.leaveDays}LV
+                            {member.monthly.halfDays > 0 ? ` · ${member.monthly.halfDays}HD` : ""}
+                          </p>
+                          {member.monthly.netBalanceMinutes !== undefined && (
+                            <p className={`text-[10px] font-medium ${member.monthly.netBalanceMinutes >= 0 ? "text-teal-500" : "text-amber-500"}`}>
+                              Pool: {member.monthly.netBalanceMinutes >= 0 ? "+" : "-"}{Math.abs(member.monthly.netBalanceMinutes)}m
+                            </p>
+                          )}
                         </td>
                         <td className="py-2 pr-3 t-text-secondary">
                           <span>{member.monthly.tasksCompleted}T · {member.monthly.ticketsResolved}K · {member.monthly.meetingsAttended}M</span>

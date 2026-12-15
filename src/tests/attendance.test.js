@@ -24,6 +24,10 @@ const {
   isEarlyCheckOut,
   capDailyMinutes,
   computeOvertimeAndDeficit,
+  computeLateByMinutes,
+  summarizeWorkModes,
+  evaluateLateCover,
+  isSessionStaleAcrossDay,
   isOfficeIpVerified,
   computeAttendanceStats,
   escapeCsvCell,
@@ -1099,5 +1103,253 @@ test("computeBalances respects Manager quotas and rolls unused monthly casual le
   } finally {
     db.LeaveRequest.findAll = origLeaveFindAll;
     db.User.findByPk = origUserFindByPk;
+  }
+});
+
+test("loadMemberWorkloadMap aggregates active, processing, overdue tasks and open tickets with loadLevel", async () => {
+  const { loadMemberWorkloadMap } = require("../lib/attendanceLinkHelpers");
+  const origTaskFindAll = db.Task.findAll;
+  const origTicketFindAll = db.Ticket.findAll;
+
+  try {
+    db.Task.findAll = async () => [
+      { assignedTo: 10, status: "In-Progress", dueDate: "2026-12-05" },
+      { assignedTo: 10, status: "Pending", dueDate: "2026-12-06" },
+      { assignedTo: 10, status: "Pending", dueDate: "2026-12-09" },
+      { assignedTo: 10, status: "In-Progress", dueDate: "2026-12-10" },
+      { assignedTo: 10, status: "Pending", dueDate: "2026-12-11" },
+      { assignedTo: 11, status: "In-Progress", dueDate: "2026-12-10" },
+    ];
+    db.Ticket.findAll = async () => [
+      { assignedTo: 10, status: "Open", deadline: "2026-12-12" },
+    ];
+
+    const workloadMap = await loadMemberWorkloadMap([10, 11, 12], "2026-12-07", "Asia/Kolkata");
+    const m10 = workloadMap.get(10);
+    assert.equal(m10.activeTasks, 5);
+    assert.equal(m10.inProgressTasks, 2);
+    assert.equal(m10.pendingTasks, 3);
+    assert.equal(m10.overdueTasks, 2);
+    assert.equal(m10.openTickets, 1);
+    assert.equal(m10.totalActiveWork, 6);
+    assert.equal(m10.loadLevel, "HEAVY");
+
+    const m11 = workloadMap.get(11);
+    assert.equal(m11.activeTasks, 1);
+    assert.equal(m11.overdueTasks, 0);
+    assert.equal(m11.loadLevel, "LIGHT");
+
+    const m12 = workloadMap.get(12);
+    assert.equal(m12.totalActiveWork, 0);
+    assert.equal(m12.loadLevel, "LIGHT");
+  } finally {
+    db.Task.findAll = origTaskFindAll;
+    db.Ticket.findAll = origTicketFindAll;
+  }
+});
+
+test("evaluateLateCover handles 09:45 grace, full Cover, 15/30 Partial Cover, WFO+WFH split modes, and midnight WFH", () => {
+  const onTimeGrace = parseLocalTimeToUtc("2026-12-08", "09:45:00", "Asia/Kolkata");
+  assert.equal(computeLateByMinutes(onTimeGrace, DEFAULT_SETTINGS), 0);
+  const graceEval = evaluateLateCover({ firstCheckInAt: onTimeGrace, workMinutes: 465, settings: DEFAULT_SETTINGS });
+  assert.equal(graceEval.coverStatus, "NONE");
+  assert.equal(graceEval.lateByMinutes, 0);
+
+  const lateCheckIn = parseLocalTimeToUtc("2026-12-08", "10:00:00", "Asia/Kolkata");
+  assert.equal(computeLateByMinutes(lateCheckIn, DEFAULT_SETTINGS), 30);
+
+  const partial = evaluateLateCover({ firstCheckInAt: lateCheckIn, workMinutes: 465, settings: DEFAULT_SETTINGS });
+  assert.equal(partial.coverStatus, "PARTIAL");
+  assert.equal(partial.lateByMinutes, 30);
+  assert.equal(partial.lateCoveredMinutes, 15);
+  assert.equal(partial.remainingCoverMinutes, 15);
+
+  const covered = evaluateLateCover({ firstCheckInAt: lateCheckIn, workMinutes: 480, settings: DEFAULT_SETTINGS });
+  assert.equal(covered.coverStatus, "COVERED");
+  assert.equal(covered.lateCoveredMinutes, 30);
+  assert.equal(covered.remainingCoverMinutes, 0);
+
+  const uncovered = evaluateLateCover({ firstCheckInAt: lateCheckIn, workMinutes: 450, settings: DEFAULT_SETTINGS });
+  assert.equal(uncovered.coverStatus, "UNCOVERED");
+  assert.equal(uncovered.lateCoveredMinutes, 0);
+
+  assert.equal(
+    summarizeWorkModes([
+      { sessionType: "WORK", workMode: "WFO" },
+      { sessionType: "BREAK", workMode: "WFO" },
+      { sessionType: "WORK", workMode: "WFH" },
+    ]),
+    "WFO+WFH"
+  );
+
+  // Midnight-crossing WFH check-in at 23:00 IST, still open at 00:45 IST -> NOT stale
+  const lateWfhIn = parseLocalTimeToUtc("2026-12-08", "23:00:00", "Asia/Kolkata");
+  const afterMidnight = parseLocalTimeToUtc("2026-12-09", "00:45:00", "Asia/Kolkata");
+  const morningNextDay = parseLocalTimeToUtc("2026-12-09", "06:00:00", "Asia/Kolkata");
+  assert.equal(isSessionStaleAcrossDay(lateWfhIn, afterMidnight, DEFAULT_SETTINGS), false);
+  assert.equal(isSessionStaleAcrossDay(lateWfhIn, morningNextDay, DEFAULT_SETTINGS), true);
+
+  const poolStats = computeAttendanceStats({
+    records: [
+      {
+        attendanceDate: "2026-12-01",
+        status: "PRESENT",
+        coverStatus: "COVERED",
+        lateByMinutes: 30,
+        lateCoveredMinutes: 30,
+        firstCheckInAt: lateCheckIn,
+        totalMinutes: 480,
+        overtimeMinutes: 0,
+        deficitMinutes: 0,
+      },
+      {
+        attendanceDate: "2026-12-02",
+        status: "PRESENT",
+        coverStatus: "PARTIAL",
+        lateByMinutes: 30,
+        lateCoveredMinutes: 15,
+        firstCheckInAt: lateCheckIn,
+        totalMinutes: 465,
+        overtimeMinutes: 0,
+        deficitMinutes: 15,
+      },
+      {
+        attendanceDate: "2026-12-03",
+        status: "PRESENT",
+        coverStatus: "NONE",
+        firstCheckInAt: onTimeGrace,
+        totalMinutes: 510,
+        overtimeMinutes: 30,
+        deficitMinutes: 0,
+      },
+    ],
+    monthStr: "2026-12",
+    settings: { ...DEFAULT_SETTINGS, lateToHalfDayThreshold: 1 },
+    todayDateStr: "2026-12-03",
+  });
+  assert.equal(poolStats.coverCount, 1);
+  assert.equal(poolStats.partialCoverCount, 1);
+  assert.equal(poolStats.lateCount, 0);
+  assert.equal(poolStats.latePenaltyHalfDays, 0);
+  assert.equal(poolStats.totalDeficitMinutes, 15);
+  assert.equal(poolStats.totalOvertimeMinutes, 30);
+  assert.equal(poolStats.netMinuteBalance, 15);
+});
+
+test("auto check-in always defaults to WFO (Office) and switchWorkMode changes mode without checking out", async () => {
+  const origTx = db.sequelize.transaction;
+  const origSetting = db.AttendanceSetting.findOne;
+  const origPref = db.AttendancePreference.findByPk;
+  const origPrefAll = db.AttendancePreference.findAll;
+  const origShiftFindOne = db.AttendanceShift.findOne;
+  const origHolidayFindOne = db.AttendanceHoliday.findOne;
+  const origSessionFindOne = db.AttendanceSession.findOne;
+  const origSessionFindAll = db.AttendanceSession.findAll;
+  const origSessionCreate = db.AttendanceSession.create;
+  const origRecordFindOne = db.AttendanceRecord.findOne;
+  const origRecordFindByPk = db.AttendanceRecord.findByPk;
+  const origRecordCreate = db.AttendanceRecord.create;
+  const origGeoAll = db.GeoFenceLocation.findAll;
+  const origReqOne = db.AttendanceRequest.findOne;
+
+  try {
+    db.sequelize.transaction = async (fn) => fn({ LOCK: { UPDATE: "UPDATE" } });
+    db.AttendanceSetting.findOne = async () => ({ get: () => ({ ...DEFAULT_SETTINGS }) });
+    db.AttendancePreference.findByPk = async () => ({
+      userId: 7,
+      autoCheckIn: true,
+      preferredWorkMode: "WFH",
+      get() { return this; },
+    });
+    db.AttendancePreference.findAll = async () => [];
+    db.AttendanceShift.findOne = async () => null;
+    db.AttendanceHoliday.findOne = async () => null;
+    db.GeoFenceLocation.findAll = async () => [];
+    db.AttendanceRequest.findOne = async () => null;
+
+    const sessions = [];
+    let record = null;
+
+    db.AttendanceRecord.findOne = async () => record;
+    db.AttendanceRecord.findByPk = async () => record;
+    db.AttendanceRecord.create = async (data) => {
+      record = {
+        id: 88,
+        ...data,
+        async update(payload) {
+          Object.assign(this, payload);
+          return this;
+        },
+      };
+      return record;
+    };
+    db.AttendanceSession.findOne = async ({ where }) => {
+      if (where && where.checkOutAt === null) {
+        return [...sessions].reverse().find((s) => !s.checkOutAt) || null;
+      }
+      return null;
+    };
+    db.AttendanceSession.findAll = async ({ where }) => {
+      if (where && where.checkOutAt === null) return sessions.filter((s) => !s.checkOutAt);
+      return sessions;
+    };
+    db.AttendanceSession.create = async (data) => {
+      const next = {
+        id: sessions.length + 1,
+        ...data,
+        async update(payload) {
+          Object.assign(this, payload);
+          return this;
+        },
+      };
+      sessions.push(next);
+      return next;
+    };
+
+    const makeRes = () => ({
+      statusCode: 200,
+      body: null,
+      status(code) { this.statusCode = code; return this; },
+      json(payload) { this.body = payload; return this; },
+    });
+
+    const resAuto = makeRes();
+    await attendanceController.checkIn(
+      { user: { id: 7, department: "Development" }, body: { source: "AUTO", workMode: "WFH" }, headers: {} },
+      resAuto
+    );
+    assert.equal(resAuto.statusCode, 200);
+    assert.equal(resAuto.body.data.workMode, "WFO");
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].workMode, "WFO");
+
+    const resSwitch = makeRes();
+    await attendanceController.switchWorkMode(
+      { user: { id: 7, department: "Development" }, body: { workMode: "WFH" }, headers: {} },
+      resSwitch
+    );
+    assert.equal(resSwitch.statusCode, 200);
+    assert.equal(resSwitch.body.data.isCheckedIn, true);
+    assert.equal(resSwitch.body.data.workMode, "WFH");
+    assert.equal(resSwitch.body.data.workModesSummary, "WFO+WFH");
+    assert.equal(sessions.length, 2);
+    assert.ok(sessions[0].checkOutAt instanceof Date);
+    assert.equal(sessions[1].checkOutAt, null);
+    assert.equal(sessions[1].workMode, "WFH");
+  } finally {
+    db.sequelize.transaction = origTx;
+    db.AttendanceSetting.findOne = origSetting;
+    db.AttendancePreference.findByPk = origPref;
+    db.AttendancePreference.findAll = origPrefAll;
+    db.AttendanceShift.findOne = origShiftFindOne;
+    db.AttendanceHoliday.findOne = origHolidayFindOne;
+    db.AttendanceSession.findOne = origSessionFindOne;
+    db.AttendanceSession.findAll = origSessionFindAll;
+    db.AttendanceSession.create = origSessionCreate;
+    db.AttendanceRecord.findOne = origRecordFindOne;
+    db.AttendanceRecord.findByPk = origRecordFindByPk;
+    db.AttendanceRecord.create = origRecordCreate;
+    db.GeoFenceLocation.findAll = origGeoAll;
+    db.AttendanceRequest.findOne = origReqOne;
   }
 });

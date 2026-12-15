@@ -135,11 +135,15 @@ function buildMusterRollAndStatutory({
 
         if (rec.status === "PRESENT") {
           presentDays += 1;
-          dayCodes.push("P");
+          dayCodes.push(rec.coverStatus === "COVERED" ? "PC" : rec.coverStatus === "PARTIAL" ? "PP" : "P");
         } else if (rec.status === "LATE") {
           presentDays += 1;
-          lateDays += 1;
-          dayCodes.push("L");
+          if (rec.coverStatus !== "COVERED" && rec.coverStatus !== "PARTIAL") {
+            lateDays += 1;
+            dayCodes.push("L");
+          } else {
+            dayCodes.push(rec.coverStatus === "COVERED" ? "PC" : "PP");
+          }
         } else if (rec.status === "HALF_DAY") {
           halfDays += 1;
           lopDays += 0.5;

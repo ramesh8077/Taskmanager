@@ -12,6 +12,18 @@ interface ProjectOption {
   department: string | null;
 }
 
+interface MemberWorkload {
+  activeTasks: number;
+  inProgressTasks: number;
+  pendingTasks: number;
+  overdueTasks: number;
+  openTickets: number;
+  overdueTickets: number;
+  totalActiveWork: number;
+  totalOverdueWork: number;
+  loadLevel: "LIGHT" | "MODERATE" | "HEAVY";
+}
+
 interface MemberOption {
   id: number;
   name: string;
@@ -24,11 +36,70 @@ interface MemberOption {
     isOnBreak: boolean;
     label: string;
   } | null;
+  workload?: MemberWorkload | null;
 }
 
 interface AssignmentCheck {
   today: { label: string; status: string } | null;
+  workload?: MemberWorkload | null;
   warnings: string[];
+}
+
+function memberWorkloadSuffix(member: MemberOption) {
+  const parts: string[] = [];
+  if (member.workload) {
+    const w = member.workload;
+    parts.push(`${w.activeTasks} active${w.overdueTasks ? ` / ${w.overdueTasks} overdue` : ""}`);
+  }
+  if (member.attendanceToday?.label) parts.push(member.attendanceToday.label);
+  return parts.length ? ` · ${parts.join(" · ")}` : "";
+}
+
+function renderAssignmentCard(check: AssignmentCheck | null) {
+  if (!check || (!check.today && !check.workload && !check.warnings.length)) return null;
+  const w = check.workload;
+  const loadBadge =
+    w?.loadLevel === "HEAVY"
+      ? "border-red-400 bg-red-100 text-red-900 dark:border-red-500/45 dark:bg-red-950/60 dark:text-red-200"
+      : w?.loadLevel === "MODERATE"
+        ? "border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-500/45 dark:bg-amber-950/60 dark:text-amber-200"
+        : "border-emerald-400 bg-emerald-100 text-emerald-900 dark:border-emerald-500/45 dark:bg-emerald-950/60 dark:text-emerald-200";
+  const boxTone =
+    check.warnings.length > 0 || w?.loadLevel === "HEAVY"
+      ? "border-amber-500/45 bg-amber-500/10"
+      : "t-border-subtle bg-[var(--surface-input)]";
+
+  return (
+    <div className={`rounded-lg border px-3 py-2 text-xs space-y-1 ${boxTone}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {check.today ? (
+          <span className="font-semibold t-text-primary">Today: {check.today.label}</span>
+        ) : (
+          <span className="font-semibold t-text-primary">Member Workload</span>
+        )}
+        {w && (
+          <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${loadBadge}`}>
+            {w.loadLevel === "HEAVY" ? "Heavy Load" : w.loadLevel === "MODERATE" ? "Moderate Load" : "Light Load"}
+          </span>
+        )}
+      </div>
+      {w && (
+        <p className="t-text-secondary">
+          Workload: <strong className="t-text-primary">{w.activeTasks} active task(s)</strong> ({w.inProgressTasks} processing · {w.pendingTasks} pending)
+          {" · "}
+          <strong className={w.overdueTasks > 0 ? "text-red-600 dark:text-red-300" : "t-text-primary"}>
+            {w.overdueTasks} overdue
+          </strong>
+          {w.openTickets > 0 ? ` · ${w.openTickets} open ticket(s)` : ""}
+        </p>
+      )}
+      {check.warnings.map((warning) => (
+        <p key={warning} className="text-amber-700 dark:text-amber-300 font-medium">
+          {warning}
+        </p>
+      ))}
+    </div>
+  );
 }
 
 interface ApiEnvelope<T> {
@@ -476,7 +547,7 @@ export default function WorkItemCreateActions({
                         {members.map((member) => (
                           <option key={member.id} value={member.id}>
                             {member.name} · {member.department} · {member.position.replaceAll("_", " ")}
-                            {member.attendanceToday ? ` (${member.attendanceToday.label})` : ""}
+                            {memberWorkloadSuffix(member)}
                           </option>
                         ))}
                       </select>
@@ -489,16 +560,7 @@ export default function WorkItemCreateActions({
                       {durationDays(ticketStartDate, ticketEndDate) > 0 && <p className="work-item-dialog-hint">Estimated development period: {durationDays(ticketStartDate, ticketEndDate)} calendar days</p>}
                     </div>
                   )}
-                  {assignmentCheck && (assignmentCheck.warnings.length > 0 || assignmentCheck.today) && (
-                    <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs">
-                      {assignmentCheck.today && (
-                        <p className="font-medium t-text-primary">Today: {assignmentCheck.today.label}</p>
-                      )}
-                      {assignmentCheck.warnings.map((w) => (
-                        <p key={w} className="text-amber-600 dark:text-amber-300">⚠ {w}</p>
-                      ))}
-                    </div>
-                  )}
+                  {renderAssignmentCard(assignmentCheck)}
                 </div>
                 <label>
                   Screenshot image (choose a file or paste with Ctrl+V)
@@ -552,7 +614,7 @@ export default function WorkItemCreateActions({
                       {(can(user, "task:assign") ? members : []).map((member) => (
                         <option key={member.id} value={member.id}>
                           {member.name} · {member.department} · {member.position.replaceAll("_", " ")}
-                          {member.attendanceToday ? ` (${member.attendanceToday.label})` : ""}
+                          {memberWorkloadSuffix(member)}
                         </option>
                       ))}
                     </select>
@@ -569,16 +631,7 @@ export default function WorkItemCreateActions({
                     <label>To date / deadline (required)<input name="dueDate" type="date" required min={taskStartDate || undefined} value={taskEndDate} onChange={(event) => setTaskEndDate(event.target.value)} /></label>
                     {durationDays(taskStartDate, taskEndDate) > 0 && <p className="work-item-dialog-hint">Estimated development period: {durationDays(taskStartDate, taskEndDate)} calendar days</p>}
                   </div>
-                  {assignmentCheck && (assignmentCheck.warnings.length > 0 || assignmentCheck.today) && (
-                    <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs">
-                      {assignmentCheck.today && (
-                        <p className="font-medium t-text-primary">Today: {assignmentCheck.today.label}</p>
-                      )}
-                      {assignmentCheck.warnings.map((w) => (
-                        <p key={w} className="text-amber-600 dark:text-amber-300">⚠ {w}</p>
-                      ))}
-                    </div>
-                  )}
+                  {renderAssignmentCard(assignmentCheck)}
                   <label>
                     Priority (default: Medium)
                     <select name="priority" defaultValue="Medium">

@@ -45,6 +45,16 @@ const breakStartBody = z.object({
   notes: z.string().trim().max(500).optional(),
 }).optional().default({});
 
+const switchWorkModeBody = z.object({
+  workMode: z.enum(["WFO", "WFH", "FIELD"]),
+  locationLabel: z.string().trim().max(120).optional(),
+  notes: z.string().trim().max(500).optional(),
+  latitude: z.coerce.number().min(-90).max(90).nullable().optional(),
+  longitude: z.coerce.number().min(-180).max(180).nullable().optional(),
+  gpsAccuracyMeters: z.coerce.number().min(0).max(50000).nullable().optional(),
+  wifiSsid: z.string().trim().max(120).nullable().optional(),
+});
+
 const monthQuery = z.object({
   month: z.string().regex(MONTH_REGEX, "Month must be in YYYY-MM format.").optional(),
   userId: z.coerce.number().int().positive().optional(),
@@ -142,6 +152,9 @@ const updateAttendanceSettingsBody = z.object({
   casualLeaveQuota: z.coerce.number().min(0).max(365),
   earnedLeaveQuota: z.coerce.number().min(0).max(365),
   lateToHalfDayThreshold: z.coerce.number().int().min(0).max(30).optional().default(0),
+  allowLateCover: z.boolean().optional().default(true),
+  maxLateCoverMinutes: z.coerce.number().int().min(0).max(360).optional().default(120),
+  coverMinutePoolEnabled: z.boolean().optional().default(true),
   allowedOfficeIps: z.string().trim().max(500).nullable().optional(),
   missedCheckoutReminderMinutes: z.coerce.number().int().min(15).max(480).optional().default(60),
   secondFourthSaturdayOff: z.boolean().optional().default(true),
@@ -328,6 +341,7 @@ module.exports = {
   checkInBody,
   checkOutBody,
   breakStartBody,
+  switchWorkModeBody,
   monthQuery,
   recordsQuery,
   manualUpdateBody,

@@ -1,16 +1,30 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import API from "@/lib/axios";
 import { useAuth } from "@/context/AuthContext";
 import { can } from "@/lib/rbac";
 import { TaskProgressControl } from "@/components/TaskProgress";
+
+interface MemberWorkload {
+  activeTasks: number;
+  inProgressTasks: number;
+  pendingTasks: number;
+  overdueTasks: number;
+  openTickets: number;
+  totalActiveWork: number;
+  totalOverdueWork: number;
+  loadLevel: "LIGHT" | "MODERATE" | "HEAVY";
+}
 
 interface Person {
   id: number;
   name: string;
   department: string;
   position: string;
+  attendanceToday?: { label: string; status: string } | null;
+  workload?: MemberWorkload | null;
 }
 
 interface WorkItem {
@@ -118,7 +132,7 @@ export default function WorkItemDetails({ item, assignableUsers, onClose }: Prop
   const { user } = useAuth();
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [comments, setComments] = useState<CommentEntry[]>([]);
-  const [ticketAssignees, setTicketAssignees] = useState<Person[]>(assignableUsers);
+  const [memberRoster, setMemberRoster] = useState<Person[]>(assignableUsers);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [description, setDescription] = useState(item.description || "");
@@ -168,17 +182,18 @@ export default function WorkItemDetails({ item, assignableUsers, onClose }: Prop
   const priorityValue = useMemo(() => item.rawPriority || item.priority, [item]);
 
   useEffect(() => {
-    if (item.type !== "ticket" || !canAssignTickets) return;
+    if (!canAssign) return;
     let active = true;
-    void API.get<{ data: { members: Person[] } }>("/users/members?for=ticket")
+    const url = item.type === "ticket" ? "/users/members?for=ticket" : "/users/members";
+    void API.get<{ data: { members: Person[] } }>(url)
       .then((response) => {
-        if (active) setTicketAssignees(response.data.data.members || []);
+        if (active) setMemberRoster(response.data.data.members || []);
       })
       .catch(() => {
-        if (active) setError("Could not load ticket assignees.");
+        if (active && item.type === "ticket") setError("Could not load ticket assignees.");
       });
     return () => { active = false; };
-  }, [item.type, canAssignTickets]);
+  }, [item.type, canAssign]);
 
   useEffect(() => () => {
     if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
@@ -418,9 +433,19 @@ export default function WorkItemDetails({ item, assignableUsers, onClose }: Prop
         <div className="work-items-dialog-header">
           <div>
             <div className="mb-1.5 flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-500">
-                📁 {item.project?.title ? `Project: ${item.project.title}` : "Independent (No Project)"}
-              </span>
+              {item.project?.id ? (
+                <Link
+                  href={`/dashboard/projects/${item.project.id}`}
+                  onClick={onClose}
+                  className="inline-flex items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-500 hover:bg-indigo-500/20"
+                >
+                  Project: {item.project.title}
+                </Link>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border t-border-subtle bg-slate-500/10 px-2.5 py-0.5 text-[11px] font-semibold t-text-secondary">
+                  Independent (No Project)
+                </span>
+              )}
               <span className="work-items-id">{item.referenceId}</span>
             </div>
             <h2 id="work-item-detail-title">{item.title}</h2>
@@ -495,13 +520,32 @@ export default function WorkItemDetails({ item, assignableUsers, onClose }: Prop
               Reassign
               <select value={item.assignedTo?.id || ""} disabled={busy} onChange={(event) => updateAssignee(event.target.value)}>
                 {item.type === "ticket" && <option value="">Unassigned</option>}
-                {item.type === "ticket" && item.assignedTo && !ticketAssignees.some((person) => person.id === item.assignedTo?.id) && <option value={item.assignedTo.id}>{item.assignedTo.name} · current assignee</option>}
-                {(item.type === "ticket" ? ticketAssignees : assignableUsers).map((person) => (
-                  <option key={person.id} value={person.id}>
-                    {person.name} · {person.department} · {person.position.replaceAll("_", " ")}
-                  </option>
-                ))}
+                {item.assignedTo && !memberRoster.some((person) => person.id === item.assignedTo?.id) && <option value={item.assignedTo.id}>{item.assignedTo.name} · current assignee</option>}
+                {memberRoster.map((person) => {
+                  const w = person.workload;
+                  const wlText = w ? ` · ${w.activeTasks} active${w.overdueTasks ? ` (${w.overdueTasks} overdue)` : ""}` : "";
+                  const attText = person.attendanceToday?.label ? ` · ${person.attendanceToday.label}` : "";
+                  return (
+                    <option key={person.id} value={person.id}>
+                      {person.name} · {person.department} · {person.position.replaceAll("_", " ")}
+                      {wlText}
+                      {attText}
+                    </option>
+                  );
+                })}
               </select>
+              {(() => {
+                const currentMember = memberRoster.find((p) => Number(p.id) === Number(item.assignedTo?.id));
+                if (!currentMember?.workload && !currentMember?.attendanceToday) return null;
+                const w = currentMember.workload;
+                return (
+                  <span className="mt-1 block text-[11px] t-text-muted">
+                    {currentMember.attendanceToday ? `Today: ${currentMember.attendanceToday.label}` : ""}
+                    {currentMember.attendanceToday && w ? " · " : ""}
+                    {w ? `Load: ${w.activeTasks} active (${w.overdueTasks} overdue${w.openTickets ? `, ${w.openTickets} tickets` : ""})` : ""}
+                  </span>
+                );
+              })()}
             </label>
           )}
           {canEditPriority && (

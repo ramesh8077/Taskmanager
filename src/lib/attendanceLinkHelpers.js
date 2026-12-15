@@ -272,14 +272,102 @@ async function computeLeaveImpact({ userId, department, startDate, endDate }) {
   };
 }
 
+async function loadMemberWorkloadMap(userIds = [], todayDateInput = null, timezoneInput = DEFAULT_SETTINGS.timezone) {
+  const ids = [...new Set(userIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))];
+  if (!ids.length) return new Map();
+
+  const todayDate = todayDateInput || formatDateInTimezone(new Date(), timezoneInput || DEFAULT_SETTINGS.timezone);
+  const map = new Map(
+    ids.map((uid) => [
+      uid,
+      {
+        activeTasks: 0,
+        inProgressTasks: 0,
+        pendingTasks: 0,
+        overdueTasks: 0,
+        openTickets: 0,
+        overdueTickets: 0,
+        totalActiveWork: 0,
+        totalOverdueWork: 0,
+        loadLevel: "LIGHT",
+      },
+    ])
+  );
+
+  const [openTasks, openTickets] = await Promise.all([
+    db.Task?.findAll
+      ? db.Task.findAll({
+          where: {
+            assignedTo: { [Op.in]: ids },
+            status: { [Op.notIn]: ["Completed", "DONE"] },
+          },
+          attributes: ["assignedTo", "status", "dueDate"],
+          raw: true,
+        }).catch(() => [])
+      : Promise.resolve([]),
+    db.Ticket?.findAll
+      ? db.Ticket.findAll({
+          where: {
+            assignedTo: { [Op.in]: ids },
+            status: { [Op.notIn]: ["Resolved", "Closed", "DONE"] },
+          },
+          attributes: ["assignedTo", "status", "deadline"],
+          raw: true,
+        }).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  for (const t of openTasks || []) {
+    const uid = Number(t.assignedTo);
+    const entry = map.get(uid);
+    if (!entry) continue;
+    entry.activeTasks += 1;
+    if (["In-Progress", "IN_PROGRESS", "IN_REVIEW"].includes(t.status)) {
+      entry.inProgressTasks += 1;
+    } else {
+      entry.pendingTasks += 1;
+    }
+    const due = t.dueDate ? String(t.dueDate).slice(0, 10) : null;
+    if (due && due < todayDate) {
+      entry.overdueTasks += 1;
+    }
+  }
+
+  for (const k of openTickets || []) {
+    const uid = Number(k.assignedTo);
+    const entry = map.get(uid);
+    if (!entry) continue;
+    entry.openTickets += 1;
+    const due = k.deadline ? String(k.deadline).slice(0, 10) : null;
+    if (due && due < todayDate) {
+      entry.overdueTickets += 1;
+    }
+  }
+
+  for (const entry of map.values()) {
+    entry.totalActiveWork = entry.activeTasks + entry.openTickets;
+    entry.totalOverdueWork = entry.overdueTasks + entry.overdueTickets;
+    entry.loadLevel =
+      entry.totalOverdueWork >= 2 || entry.totalActiveWork >= 6
+        ? "HEAVY"
+        : entry.totalOverdueWork >= 1 || entry.totalActiveWork >= 3
+          ? "MODERATE"
+          : "LIGHT";
+  }
+
+  return map;
+}
+
 async function checkAssignmentAvailability({ userId, dateStr }) {
   const settings = await loadWorkspaceAttendanceSettings();
   const timezone = settings.timezone || DEFAULT_SETTINGS.timezone;
-  const targetDate = dateStr || formatDateInTimezone(new Date(), timezone);
+  const todayDate = formatDateInTimezone(new Date(), timezone);
+  const targetDate = dateStr || todayDate;
   const monthStr = targetDate.slice(0, 7);
 
-  const [presenceMap, leaveMatch, dbHoliday, pref] = await Promise.all([
+  const [presenceMap, workloadMap, leaveMatch, dbHoliday, pref] = await Promise.all([
     loadLivePresenceMap([userId], settings),
+    loadMemberWorkloadMap([userId], todayDate, timezone),
     db.LeaveRequest.findOne({
       where: {
         userId,
@@ -319,6 +407,18 @@ async function checkAssignmentAvailability({ userId, dateStr }) {
     settings.secondFourthSaturdayOff !== false
   );
 
+  const workload = workloadMap.get(Number(userId)) || {
+    activeTasks: 0,
+    inProgressTasks: 0,
+    pendingTasks: 0,
+    overdueTasks: 0,
+    openTickets: 0,
+    overdueTickets: 0,
+    totalActiveWork: 0,
+    totalOverdueWork: 0,
+    loadLevel: "LIGHT",
+  };
+
   const warnings = [];
   if (leaveMatch) {
     warnings.push(
@@ -332,10 +432,20 @@ async function checkAssignmentAvailability({ userId, dateStr }) {
   } else if (isWeeklyOff) {
     warnings.push(`${targetDate} is a weekly off day.`);
   }
+  if (workload.loadLevel === "HEAVY") {
+    warnings.push(
+      `High workload: ${workload.activeTasks} active task(s), ${workload.overdueTasks} overdue, ${workload.openTickets} open ticket(s).`
+    );
+  } else if (workload.totalOverdueWork > 0) {
+    warnings.push(
+      `Has ${workload.totalOverdueWork} overdue work item(s) (${workload.activeTasks} active task(s)).`
+    );
+  }
 
   return {
     date: targetDate,
     today: presenceMap.get(Number(userId)) || null,
+    workload,
     leave: leaveMatch || null,
     holiday: holiday || null,
     isBirthday,
@@ -742,6 +852,7 @@ async function getMonthlyWorkLogForCalendar({ userId, startDate, endDate, timezo
 
 module.exports = {
   loadLivePresenceMap,
+  loadMemberWorkloadMap,
   getMemberMonthlyAttendanceSummary,
   computeLeaveImpact,
   checkAssignmentAvailability,

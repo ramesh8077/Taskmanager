@@ -15,6 +15,8 @@ const { isManager } = require("../lib/permissions");
 const { can } = require("../lib/rbac");
 const { visibleUserIds } = require("../lib/queryFilters");
 const { getStatusGroup } = require("../lib/workItemQueries");
+const { formatDateInTimezone } = require("../lib/attendanceHelpers");
+const { loadLivePresenceMap, loadMemberWorkloadMap } = require("../lib/attendanceLinkHelpers");
 
 const Project = db.Project;
 const Task = db.Task;
@@ -82,20 +84,42 @@ async function loadProjectTicketCounts(projectIds = [], visibleIds = null) {
 async function projectAccess(req, projectId) {
   const isAdmin = isManager(req.user);
   const visibleIds = isAdmin ? null : await visibleUserIds(User, req.user);
-  const assignedTask = !isAdmin && visibleIds?.length
-    ? await Task.findOne({
+  let hasAssignedWork = false;
+  if (!isAdmin && visibleIds?.length) {
+    const [assignedTask, assignedTicket] = await Promise.all([
+      Task.findOne({
         where: { projectId, assignedTo: { [Op.in]: visibleIds } },
         attributes: ["id"],
         raw: true,
-      })
-    : null;
-  const where = isAdmin || assignedTask
+      }),
+      Ticket
+        ? Ticket.findOne({
+            where: {
+              projectId,
+              [Op.or]: [{ assignedTo: { [Op.in]: visibleIds } }, { createdBy: { [Op.in]: visibleIds } }],
+            },
+            attributes: ["id"],
+            raw: true,
+          }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    hasAssignedWork = Boolean(assignedTask || assignedTicket);
+  }
+  const where = isAdmin || hasAssignedWork
     ? { id: projectId }
     : {
       id: projectId,
       department: req.user.department,
     };
   return { where, visibleIds };
+}
+
+function diffDays(earlierDateStr, laterDateStr) {
+  if (!earlierDateStr || !laterDateStr) return 0;
+  const a = Date.parse(`${earlierDateStr}T00:00:00Z`);
+  const b = Date.parse(`${laterDateStr}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.round((b - a) / 86400000);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -231,15 +255,189 @@ const getProject = async (req, res) => {
         message: "Project not found.",
       });
     }
-    const ticketCountsMap = await loadProjectTicketCounts([project.id], visibleIds);
+    const ticketWhere = { projectId: project.id };
+    if (visibleIds) {
+      ticketWhere[Op.or] = [{ assignedTo: { [Op.in]: visibleIds } }, { createdBy: { [Op.in]: visibleIds } }];
+    }
+
+    const [ticketCountsMap, projectTickets] = await Promise.all([
+      loadProjectTicketCounts([project.id], visibleIds),
+      Ticket?.findAll
+        ? Ticket.findAll({
+            where: ticketWhere,
+            include: [
+              {
+                model: User,
+                as: "assignee",
+                attributes: ["id", "name", "email", "department", "position"],
+                required: false,
+              },
+              {
+                model: User,
+                as: "creator",
+                attributes: ["id", "name"],
+                required: false,
+              },
+            ],
+            order: [["createdAt", "DESC"], ["id", "DESC"]],
+          }).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
     const plain = typeof project.get === "function" ? project.get({ plain: true }) : project;
+    const plainTasks = Array.isArray(plain.tasks) ? plain.tasks : [];
+    const plainTickets = (projectTickets || []).map((t) =>
+      typeof t.get === "function" ? t.get({ plain: true }) : t
+    );
+
+    const todayDate = formatDateInTimezone(new Date(), "Asia/Kolkata");
+    const stats = buildProjectStats(plainTasks, ticketCountsMap.get(Number(plain.id)));
+
+    const memberMap = new Map();
+    const ensureMember = (person) => {
+      if (!person?.id) return null;
+      const uid = Number(person.id);
+      if (!memberMap.has(uid)) {
+        memberMap.set(uid, {
+          id: uid,
+          name: person.name,
+          email: person.email || "",
+          department: person.department || "",
+          position: person.position || "EMPLOYEE",
+          totalTasks: 0,
+          completedTasks: 0,
+          inProgressTasks: 0,
+          pendingTasks: 0,
+          overdueTasks: 0,
+          totalTickets: 0,
+          openTickets: 0,
+          overdueTickets: 0,
+          attendanceToday: null,
+          workload: null,
+        });
+      }
+      return memberMap.get(uid);
+    };
+
+    const upcomingDeliveries = [];
+    let overdueTasks = 0;
+    let overdueTickets = 0;
+    let completedTickets = 0;
+
+    for (const task of plainTasks) {
+      const bucket = getStatusGroup(task.status);
+      const isDone = bucket === "DONE";
+      const due = task.dueDate ? String(task.dueDate).slice(0, 10) : null;
+      const isOverdue = Boolean(!isDone && due && due < todayDate);
+      if (isOverdue) overdueTasks += 1;
+
+      const memberEntry = ensureMember(task.assignee);
+      if (memberEntry) {
+        memberEntry.totalTasks += 1;
+        if (isDone) memberEntry.completedTasks += 1;
+        else if (bucket === "IN_PROGRESS" || bucket === "IN_REVIEW") memberEntry.inProgressTasks += 1;
+        else memberEntry.pendingTasks += 1;
+        if (isOverdue) memberEntry.overdueTasks += 1;
+      }
+
+      if (!isDone && due) {
+        const delta = diffDays(todayDate, due);
+        upcomingDeliveries.push({
+          type: "task",
+          id: Number(task.id),
+          referenceId: `TASK-${task.id}`,
+          title: task.title,
+          status: task.status,
+          priority: task.priority,
+          progress: Number(task.progress || 0),
+          startDate: task.startDate ? String(task.startDate).slice(0, 10) : null,
+          dueDate: due,
+          assignee: task.assignee || null,
+          isOverdue,
+          isDueToday: due === todayDate,
+          daysRemaining: delta >= 0 ? delta : 0,
+          daysOverdue: delta < 0 ? Math.abs(delta) : 0,
+        });
+      }
+    }
+
+    for (const ticket of plainTickets) {
+      const isDone = ["Resolved", "Closed", "DONE"].includes(ticket.status);
+      if (isDone) completedTickets += 1;
+      const due = ticket.deadline ? String(ticket.deadline).slice(0, 10) : null;
+      const isOverdue = Boolean(!isDone && due && due < todayDate);
+      if (isOverdue) overdueTickets += 1;
+
+      const memberEntry = ensureMember(ticket.assignee);
+      if (memberEntry) {
+        memberEntry.totalTickets += 1;
+        if (!isDone) memberEntry.openTickets += 1;
+        if (isOverdue) memberEntry.overdueTickets += 1;
+      }
+
+      if (!isDone && due) {
+        const delta = diffDays(todayDate, due);
+        upcomingDeliveries.push({
+          type: "ticket",
+          id: Number(ticket.id),
+          referenceId: ticket.ticketId || `TCK-${ticket.id}`,
+          title: ticket.title,
+          status: ticket.status,
+          priority: ticket.priority,
+          progress: Number(ticket.progress || 0),
+          startDate: ticket.startDate ? String(ticket.startDate).slice(0, 10) : null,
+          dueDate: due,
+          assignee: ticket.assignee || null,
+          isOverdue,
+          isDueToday: due === todayDate,
+          daysRemaining: delta >= 0 ? delta : 0,
+          daysOverdue: delta < 0 ? Math.abs(delta) : 0,
+        });
+      }
+    }
+
+    upcomingDeliveries.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+    const teamIds = [...memberMap.keys()];
+    if (teamIds.length) {
+      const [presenceMap, workloadMap] = await Promise.all([
+        loadLivePresenceMap(teamIds).catch(() => new Map()),
+        loadMemberWorkloadMap(teamIds, todayDate).catch(() => new Map()),
+      ]);
+      for (const m of memberMap.values()) {
+        m.attendanceToday = presenceMap.get(m.id) || null;
+        m.workload = workloadMap.get(m.id) || null;
+      }
+    }
+
+    const teamMembers = [...memberMap.values()].sort(
+      (a, b) => (b.totalTasks + b.totalTickets) - (a.totalTasks + a.totalTickets) || a.name.localeCompare(b.name)
+    );
+    const totalWorkItems = stats.totalTasks + stats.totalTickets;
+    const completedWorkItems = stats.completedTasks + completedTickets;
+    const overallCompletionRate = totalWorkItems
+      ? Math.round((completedWorkItems / totalWorkItems) * 100)
+      : 0;
+
     return res.status(200).json({
       success: true,
       message: "Project fetched successfully.",
       data: {
         project: {
           ...plain,
-          stats: buildProjectStats(plain.tasks || [], ticketCountsMap.get(Number(plain.id))),
+          tickets: plainTickets,
+          teamMembers,
+          upcomingDeliveries,
+          stats,
+          overview: {
+            totalWorkItems,
+            completedWorkItems,
+            overallCompletionRate,
+            completedTickets,
+            overdueTasks,
+            overdueTickets,
+            teamCount: teamMembers.length,
+          },
         },
       },
     });

@@ -9,6 +9,7 @@ const {
   checkInBody,
   checkOutBody,
   breakStartBody,
+  switchWorkModeBody,
   monthQuery,
   recordsQuery,
   manualUpdateBody,
@@ -69,6 +70,12 @@ router.post(
   requirePermission("attendance:mark:own"),
   validateRequest(checkOutBody),
   attendanceController.checkOut
+);
+router.post(
+  "/switch-mode",
+  requirePermission("attendance:mark:own"),
+  validateRequest(switchWorkModeBody),
+  attendanceController.switchWorkMode
 );
 
 router.get(

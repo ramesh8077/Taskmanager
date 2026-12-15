@@ -54,11 +54,11 @@ export default function AttendancePunchButton() {
           window.sessionStorage.setItem(key, "1");
           const res = await API.post<{ success: boolean; data: TodaySummary }>("/attendance/check-in", {
             source: "AUTO",
-            workMode: next.preferredWorkMode || "WFO",
+            workMode: "WFO",
           });
           setToday(res.data.data);
           window.dispatchEvent(new CustomEvent("attendance:updated"));
-          toast.success("Auto checked in for today");
+          toast.success("Auto checked in (Office) for today");
         }
       }
     } catch {
@@ -144,6 +144,20 @@ export default function AttendancePunchButton() {
         >
           {busy ? "…" : "Check In"}
         </button>
+      )}
+      {canMark && today.isCheckedIn && (
+        <select
+          aria-label="Switch work mode"
+          disabled={busy}
+          value={today.workMode}
+          onChange={(e) => void runAction("/attendance/switch-mode", { workMode: e.target.value })}
+          className="rounded-lg border t-border-subtle bg-[var(--surface-input)] px-2 py-1 text-xs font-medium t-text-primary"
+          title="Switch Office / Home / Field mode without checking out"
+        >
+          <option value="WFO">Office</option>
+          <option value="WFH">Home</option>
+          <option value="FIELD">Field</option>
+        </select>
       )}
       {canMark && today.isCheckedIn && !today.isOnBreak && (
         <>

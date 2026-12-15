@@ -8,6 +8,7 @@ import { can } from "@/lib/rbac";
 
 type TabKey = "overview" | "calendar" | "records" | "requests" | "leave";
 type AttendanceStatus = "PRESENT" | "ABSENT" | "HALF_DAY" | "LEAVE" | "LATE";
+type CoverStatus = "NONE" | "COVERED" | "PARTIAL" | "UNCOVERED";
 type WorkMode = "WFO" | "WFH" | "FIELD";
 
 interface AttendanceSession {
@@ -28,7 +29,11 @@ interface AttendanceRecord {
   userId: number;
   attendanceDate: string;
   status: AttendanceStatus;
+  coverStatus?: CoverStatus;
+  lateByMinutes?: number;
+  lateCoveredMinutes?: number;
   workMode: WorkMode;
+  workModesSummary?: string | null;
   firstCheckInAt: string | null;
   lastCheckOutAt: string | null;
   totalMinutes: number;
@@ -97,7 +102,14 @@ interface TodayData {
   todayDate: string;
   timezone: string;
   status: AttendanceStatus;
+  coverStatus?: CoverStatus;
+  lateByMinutes?: number;
+  lateCoveredMinutes?: number;
+  remainingCoverMinutes?: number;
+  suggestedCoverOutAt?: string | null;
+  deficitMinutes?: number;
   workMode: WorkMode;
+  workModesSummary?: string | null;
   preferredWorkMode: WorkMode;
   isCheckedIn: boolean;
   isOnBreak: boolean;
@@ -156,16 +168,23 @@ interface StatsData {
   totalHalfDays: number;
   totalLeaves: number;
   lateCount: number;
+  coverCount?: number;
+  partialCoverCount?: number;
   earlyOutCount: number;
   compOffEarned: number;
   lateToHalfDayThreshold: number;
   latePenaltyHalfDays: number;
   totalOvertimeMinutes: number;
+  totalDeficitMinutes?: number;
+  totalLateByMinutes?: number;
+  totalLateCoveredMinutes?: number;
+  netMinuteBalance?: number;
+  coverMinutePoolEnabled?: boolean;
   totalBreakMinutes: number;
   weeklyHours: { date: string; label: string; rawMinutes: number; breakMinutes: number; cappedMinutes: number; hours: number }[];
   totalWeeklyHours: number;
   dailyAverageHours: number;
-  monthlyDistribution: Record<AttendanceStatus, number>;
+  monthlyDistribution: Record<string, number>;
   productivity?: {
     tasksCompleted: number;
     ticketsResolved: number;
@@ -271,11 +290,21 @@ function formatDuration(minutes: number) {
   return hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
 }
 
+function resolveDisplayStatus(status: string, coverStatus?: CoverStatus) {
+  if (coverStatus === "COVERED") return { key: "COVER", label: "Cover" };
+  if (coverStatus === "PARTIAL") return { key: "PARTIAL_COVER", label: "Partial Cover" };
+  return { key: status, label: status.replace("_", " ") };
+}
+
 function statusPillClass(status: string) {
   switch (status) {
     case "PRESENT":
     case "APPROVED":
       return "border-emerald-400 bg-emerald-100 text-emerald-800 dark:border-emerald-500/45 dark:bg-emerald-500/20 dark:text-emerald-200";
+    case "COVER":
+      return "border-teal-400 bg-teal-100 text-teal-900 dark:border-teal-500/50 dark:bg-teal-500/20 dark:text-teal-200";
+    case "PARTIAL_COVER":
+      return "border-orange-400 bg-orange-100 text-orange-900 dark:border-orange-500/50 dark:bg-orange-500/20 dark:text-orange-200";
     case "LATE":
     case "PENDING":
     case "ON_BREAK":
@@ -305,6 +334,8 @@ function calendarTileClass(
   isWeeklyOff = false,
   isImplicitAbsent = false
 ) {
+  if (record?.coverStatus === "COVERED") return "bg-teal-50 border-teal-400 dark:bg-teal-950/35 dark:border-teal-500/55";
+  if (record?.coverStatus === "PARTIAL") return "bg-orange-50 border-orange-400 dark:bg-orange-950/35 dark:border-orange-500/55";
   if (record?.status === "PRESENT") return "bg-emerald-50 border-emerald-400 dark:bg-emerald-950/35 dark:border-emerald-500/50";
   if (record?.status === "LATE") return "bg-amber-50 border-amber-400 dark:bg-amber-950/35 dark:border-amber-500/55";
   if (record?.status === "HALF_DAY") return "bg-sky-50 border-sky-400 dark:bg-sky-950/35 dark:border-sky-500/55";
@@ -675,6 +706,12 @@ export default function AttendanceWorkspace() {
   }
 
   async function handleSelectWorkMode(mode: WorkMode) {
+    if (today?.isCheckedIn) {
+      if (mode === today.workMode || punchBusy) return;
+      setSelectedWorkMode(mode);
+      await runPunch("/attendance/switch-mode", { workMode: mode });
+      return;
+    }
     setSelectedWorkMode(mode);
     try {
       await API.put("/attendance/preference", { preferredWorkMode: mode });
@@ -992,11 +1029,20 @@ export default function AttendanceWorkspace() {
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-semibold uppercase tracking-wide t-text-muted">Today · {today.todayDate}</span>
-                      <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusPillClass(today.isOnBreak ? "ON_BREAK" : today.status)}`}>
-                        {today.isOnBreak ? "ON BREAK" : today.status.replace("_", " ")}
-                      </span>
+                      {(() => {
+                        const badge = today.isOnBreak
+                          ? { key: "ON_BREAK", label: "ON BREAK" }
+                          : resolveDisplayStatus(today.status, today.coverStatus);
+                        return (
+                          <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusPillClass(badge.key)}`}>
+                            {badge.label}
+                          </span>
+                        );
+                      })()}
                       <span className="rounded-full border t-border-subtle px-2 py-0.5 text-[11px] font-medium t-text-secondary">
-                        {workModeLabel(today.workMode)}
+                        {today.workModesSummary && today.workModesSummary.includes("+")
+                          ? today.workModesSummary
+                          : workModeLabel(today.workMode)}
                       </span>
                       {today.isCompOffEligible && (
                         <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] text-sky-500">
@@ -1016,33 +1062,36 @@ export default function AttendanceWorkspace() {
                     </div>
                     <p className="text-xs t-text-muted">
                       {today.isOnBreak
-                        ? `Break active (${today.activeBreakLabel || "SHORT"}) — click Resume Work when back.`
+                        ? `Break active (${today.activeBreakLabel || "SHORT"}) — switch mode or click Resume Work when back.`
                         : today.isCheckedIn
-                          ? "You are clocked in. Take a break anytime or Check Out at end of shift."
+                          ? "You are clocked in. Switch Office/Home/Field anytime without checking out, take a break, or Check Out."
                           : "Choose Office, Home, or Field mode and click Check In to start your day."}
                     </p>
                   </div>
 
                   {/* Punch Controls */}
                   <div className="flex flex-wrap items-center gap-2">
-                    {!today.isCheckedIn && (
-                      <div className="inline-flex rounded-lg border t-border-subtle p-0.5 bg-[var(--surface-input)]">
-                        {(["WFO", "WFH", "FIELD"] as WorkMode[]).map((mode) => (
+                    <div className="inline-flex rounded-lg border t-border-subtle p-0.5 bg-[var(--surface-input)]">
+                      {(["WFO", "WFH", "FIELD"] as WorkMode[]).map((mode) => {
+                        const activeMode = today.isCheckedIn ? today.workMode : selectedWorkMode;
+                        return (
                           <button
                             key={mode}
                             type="button"
+                            disabled={punchBusy}
                             onClick={() => void handleSelectWorkMode(mode)}
+                            title={today.isCheckedIn ? `Switch to ${workModeLabel(mode)} without checking out` : `Select ${workModeLabel(mode)}`}
                             className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                              selectedWorkMode === mode
+                              activeMode === mode
                                 ? "bg-[var(--accent)] text-white"
                                 : "t-text-secondary hover:t-text-primary"
                             }`}
                           >
                             {workModeLabel(mode)}
                           </button>
-                        ))}
-                      </div>
-                    )}
+                        );
+                      })}
+                    </div>
 
                     {!today.isCheckedIn && (
                       <button
@@ -1127,6 +1176,51 @@ export default function AttendanceWorkspace() {
                     <p className="text-sm font-semibold text-amber-500">{formatDuration(today.breakMinutes)}</p>
                   </div>
                 </div>
+
+                {today.lateByMinutes !== undefined && today.lateByMinutes > 0 && (
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                      today.coverStatus === "COVERED"
+                        ? "border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-200"
+                        : today.coverStatus === "PARTIAL"
+                          ? "border-orange-500/40 bg-orange-500/10 text-orange-700 dark:text-orange-200"
+                          : "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-200"
+                    }`}
+                  >
+                    <span>
+                      {today.coverStatus === "COVERED" ? (
+                        <>
+                          <strong>Cover Complete:</strong> {today.lateByMinutes}m late fully covered ({formatDuration(today.totalMinutes)} worked
+                          {today.overtimeMinutes > 0 ? ` · +${formatDuration(today.overtimeMinutes)} OT` : ""}).
+                        </>
+                      ) : today.coverStatus === "PARTIAL" ? (
+                        <>
+                          <strong>Partial Cover ({today.lateCoveredMinutes || 0}m / {today.lateByMinutes}m):</strong>{" "}
+                          {today.remainingCoverMinutes || 0}m short —{" "}
+                          {today.suggestedCoverOutAt
+                            ? `stay or work from home till ~${formatTime(today.suggestedCoverOutAt, timezone)} to mark Cover.`
+                            : "complete remaining minutes via late sitting or WFH."}
+                        </>
+                      ) : (
+                        <>
+                          <strong>Late by {today.lateByMinutes}m:</strong>{" "}
+                          {today.remainingCoverMinutes && today.remainingCoverMinutes > 0
+                            ? `${formatDuration(today.remainingCoverMinutes)} remaining${
+                                today.suggestedCoverOutAt ? ` (till ~${formatTime(today.suggestedCoverOutAt, timezone)})` : ""
+                              } via late sitting or WFH to cover.`
+                            : "Not eligible for cover."}
+                        </>
+                      )}
+                    </span>
+                    <span className="font-semibold">
+                      {today.coverStatus === "COVERED"
+                        ? "Cover"
+                        : today.coverStatus === "PARTIAL"
+                          ? `${today.lateCoveredMinutes || 0}m/${today.lateByMinutes}m`
+                          : `-${today.remainingCoverMinutes || today.lateByMinutes}m`}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Compact Monthly KPIs & Productivity (no monthly working hours) */}
@@ -1141,11 +1235,23 @@ export default function AttendanceWorkspace() {
                       </div>
                     </div>
                     <div className="rounded-xl border t-border-subtle t-bg-card p-3.5">
-                      <p className="text-xs t-text-muted">Punctuality &amp; Flags</p>
-                      <div className="mt-1 flex items-baseline justify-between">
+                      <p className="text-xs t-text-muted">Punctuality &amp; Cover Pool</p>
+                      <div className="mt-1 flex items-baseline justify-between gap-2">
                         <span className="text-xl font-bold t-text-primary">{stats.onTimeCheckIns}/{stats.attendedWithCheckIn}</span>
-                        <span className="text-[11px] t-text-muted">{stats.lateCount} late · {stats.earlyOutCount} early out</span>
+                        <span className="text-[11px] t-text-muted">
+                          {stats.coverCount || 0} cover · {stats.partialCoverCount || 0} partial · {stats.lateCount} late
+                        </span>
                       </div>
+                      {stats.coverMinutePoolEnabled !== false && (
+                        <p className="mt-1 text-[11px] t-text-muted">
+                          Pool Balance:{" "}
+                          <strong className={(stats.netMinuteBalance ?? 0) >= 0 ? "text-teal-500" : "text-amber-500"}>
+                            {(stats.netMinuteBalance ?? 0) >= 0 ? "+" : "-"}
+                            {formatDuration(Math.abs(stats.netMinuteBalance ?? 0))}
+                          </strong>{" "}
+                          (+{formatDuration(stats.totalOvertimeMinutes || 0)} OT / -{formatDuration(stats.totalDeficitMinutes || 0)} short)
+                        </p>
+                      )}
                     </div>
                     <div className="rounded-xl border t-border-subtle t-bg-card p-3.5">
                       <p className="text-xs t-text-muted">Work Output ({stats.month})</p>
@@ -1211,11 +1317,13 @@ export default function AttendanceWorkspace() {
                         {(
                           [
                             ["PRESENT", "On-Time", "bg-emerald-500"],
+                            ["COVER", "Cover", "bg-teal-500"],
+                            ["PARTIAL_COVER", "Partial Cover", "bg-orange-500"],
                             ["LATE", "Late", "bg-amber-500"],
                             ["HALF_DAY", "Half Day", "bg-sky-500"],
                             ["LEAVE", "Leave", "bg-violet-500"],
                             ["ABSENT", "Absent", "bg-red-500"],
-                          ] as [AttendanceStatus, string, string][]
+                          ] as [string, string, string][]
                         ).map(([key, label, barColor]) => {
                           const count = stats.monthlyDistribution[key] || 0;
                           const total = Math.max(1, Object.values(stats.monthlyDistribution).reduce((a, b) => a + b, 0));
@@ -1291,9 +1399,14 @@ export default function AttendanceWorkspace() {
                           )}
                         </div>
                         {cell.record ? (
-                          <span className={`rounded px-1 py-0.5 text-[9px] font-bold border ${statusPillClass(cell.record.status)}`}>
-                            {cell.record.status.replace("_", " ")}
-                          </span>
+                          (() => {
+                            const badge = resolveDisplayStatus(cell.record.status, cell.record.coverStatus);
+                            return (
+                              <span className={`rounded px-1 py-0.5 text-[9px] font-bold border ${statusPillClass(badge.key)}`}>
+                                {badge.label}
+                              </span>
+                            );
+                          })()
                         ) : cell.isImplicitAbsent ? (
                           <span className="rounded border border-red-400 bg-red-100 px-1 py-0.5 text-[9px] font-bold text-red-800 dark:border-red-500/45 dark:bg-red-500/20 dark:text-red-200">
                             ABSENT
@@ -1336,9 +1449,41 @@ export default function AttendanceWorkspace() {
                           </p>
                         )}
                         {cell.record?.firstCheckInAt && (
-                          <p className="text-[10px] font-semibold t-text-primary truncate">
-                            {formatTime(cell.record.firstCheckInAt, timezone)} · {formatDuration(cell.record.totalMinutes)}
-                          </p>
+                          <div className="space-y-0.5">
+                            <p className="text-[10px] font-semibold t-text-primary truncate">
+                              {formatTime(cell.record.firstCheckInAt, timezone)}
+                              {cell.record.lastCheckOutAt ? `–${formatTime(cell.record.lastCheckOutAt, timezone)}` : ""} ·{" "}
+                              {formatDuration(cell.record.totalMinutes)}
+                            </p>
+                            <div className="flex flex-wrap gap-1">
+                              {cell.record.workModesSummary && cell.record.workModesSummary.includes("+") && (
+                                <span className="rounded border border-sky-400/50 bg-sky-500/10 px-1 text-[8px] font-semibold text-sky-700 dark:text-sky-300">
+                                  {cell.record.workModesSummary}
+                                </span>
+                              )}
+                              {cell.record.coverStatus === "COVERED" && (cell.record.lateCoveredMinutes || 0) > 0 && (
+                                <span className="rounded bg-teal-500/15 px-1 text-[8px] font-semibold text-teal-700 dark:text-teal-300">
+                                  {cell.record.lateCoveredMinutes}m covered
+                                </span>
+                              )}
+                              {cell.record.coverStatus === "PARTIAL" && (
+                                <span className="rounded bg-orange-500/15 px-1 text-[8px] font-semibold text-orange-700 dark:text-orange-300">
+                                  {cell.record.lateCoveredMinutes || 0}m/{cell.record.lateByMinutes || 0}m · -{cell.record.deficitMinutes || 0}m
+                                </span>
+                              )}
+                              {(cell.record.coverStatus === "NONE" || cell.record.coverStatus === "UNCOVERED" || !cell.record.coverStatus) &&
+                                (cell.record.deficitMinutes || 0) > 0 && (
+                                  <span className="rounded bg-red-500/15 px-1 text-[8px] font-semibold text-red-700 dark:text-red-300">
+                                    -{cell.record.deficitMinutes}m short
+                                  </span>
+                                )}
+                              {(cell.record.overtimeMinutes || 0) > 0 && (
+                                <span className="rounded bg-emerald-500/15 px-1 text-[8px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                  +{cell.record.overtimeMinutes}m OT
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         )}
                         {cell.dayWork && cell.dayWork.items.length > 0 ? (
                           <div className="space-y-1 pt-0.5">
@@ -1490,13 +1635,28 @@ export default function AttendanceWorkspace() {
                         <tr key={rec.id}>
                           <td className="py-2 pr-3 font-medium t-text-primary">{rec.attendanceDate}</td>
                           <td className="py-2 pr-3">
-                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusPillClass(rec.status)}`}>
-                              {rec.status.replace("_", " ")}
-                            </span>
+                            {(() => {
+                              const badge = resolveDisplayStatus(rec.status, rec.coverStatus);
+                              return (
+                                <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${statusPillClass(badge.key)}`}>
+                                  {badge.label}
+                                </span>
+                              );
+                            })()}
+                            {rec.coverStatus === "COVERED" && (rec.lateCoveredMinutes || 0) > 0 && (
+                              <span className="ml-1 text-[10px] text-teal-500">({rec.lateCoveredMinutes}m covered)</span>
+                            )}
+                            {rec.coverStatus === "PARTIAL" && (
+                              <span className="ml-1 text-[10px] text-orange-500">
+                                ({rec.lateCoveredMinutes || 0}m/{rec.lateByMinutes || 0}m · -{rec.deficitMinutes || 0}m)
+                              </span>
+                            )}
                             {rec.isEarlyOut && <span className="ml-1 text-[10px] text-amber-500">Early Out</span>}
                           </td>
                           <td className="py-2 pr-3 t-text-secondary">
-                            {workModeLabel(rec.workMode || "WFO")}
+                            {rec.workModesSummary && rec.workModesSummary.includes("+")
+                              ? rec.workModesSummary
+                              : workModeLabel(rec.workMode || "WFO")}
                           </td>
                           <td className="py-2 pr-3 t-text-secondary">
                             {formatTime(rec.firstCheckInAt, timezone)} – {formatTime(rec.lastCheckOutAt, timezone)}
@@ -1897,10 +2057,20 @@ export default function AttendanceWorkspace() {
             {modalRecord ? (
               <div className="space-y-1.5 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className={`rounded-full border px-2 py-0.5 font-semibold ${statusPillClass(modalRecord.status)}`}>
-                    {modalRecord.status.replace("_", " ")}
+                  {(() => {
+                    const badge = resolveDisplayStatus(modalRecord.status, modalRecord.coverStatus);
+                    return (
+                      <span className={`rounded-full border px-2 py-0.5 font-semibold ${statusPillClass(badge.key)}`}>
+                        {badge.label}
+                      </span>
+                    );
+                  })()}
+                  <span className="t-text-secondary">
+                    Mode:{" "}
+                    {modalRecord.workModesSummary && modalRecord.workModesSummary.includes("+")
+                      ? modalRecord.workModesSummary
+                      : workModeLabel(modalRecord.workMode || "WFO")}
                   </span>
-                  <span className="t-text-secondary">Mode: {workModeLabel(modalRecord.workMode || "WFO")}</span>
                   {modalRecord.isEarlyOut && <span className="text-amber-500">Early Out</span>}
                   {modalRecord.isCompOffEligible && <span className="text-sky-500">Comp-Off Eligible</span>}
                 </div>
@@ -1909,12 +2079,27 @@ export default function AttendanceWorkspace() {
                 </p>
                 <p className="t-text-secondary">
                   Net: <strong>{formatDuration(modalRecord.totalMinutes)}</strong> · Break: <strong>{formatDuration(modalRecord.breakMinutes || 0)}</strong> · Overtime: <strong>{formatDuration(modalRecord.overtimeMinutes || 0)}</strong>
+                  {(modalRecord.deficitMinutes || 0) > 0 && (
+                    <> · Short: <strong className="text-amber-500">{formatDuration(modalRecord.deficitMinutes)}</strong></>
+                  )}
                 </p>
+                {(modalRecord.lateByMinutes || 0) > 0 && (
+                  <p className="t-text-secondary">
+                    Late By: <strong>{modalRecord.lateByMinutes}m</strong> · Covered: <strong>{modalRecord.lateCoveredMinutes || 0}m</strong>
+                    {modalRecord.coverStatus === "COVERED" ? " (Full Cover)" : modalRecord.coverStatus === "PARTIAL" ? ` (Partial · ${modalRecord.deficitMinutes || 0}m short)` : ""}
+                  </p>
+                )}
                 {modalRecord.sessions && modalRecord.sessions.length > 0 && (
                   <ul className="space-y-1 pt-1">
                     {modalRecord.sessions.map((s) => (
-                      <li key={s.id} className="rounded border t-border-subtle px-2 py-1 t-text-secondary">
-                        {s.sessionType === "BREAK" ? `Break (${s.breakLabel || "Short"})` : "Work"}: {formatTime(s.checkInAt, timezone)}–{s.checkOutAt ? formatTime(s.checkOutAt, timezone) : "Open"} ({formatDuration(s.durationMinutes)})
+                      <li key={s.id} className="rounded border t-border-subtle px-2 py-1 t-text-secondary flex items-center justify-between gap-2">
+                        <span>
+                          {s.sessionType === "BREAK"
+                            ? `Break (${s.breakLabel || "Short"})`
+                            : `${workModeLabel(s.workMode || "WFO")} (${s.workMode || "WFO"})`}
+                          : {formatTime(s.checkInAt, timezone)}–{s.checkOutAt ? formatTime(s.checkOutAt, timezone) : "Open"}
+                        </span>
+                        <strong className="t-text-primary">{formatDuration(s.durationMinutes)}</strong>
                       </li>
                     ))}
                   </ul>

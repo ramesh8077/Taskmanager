@@ -8,6 +8,13 @@ early navigation guard and is not an authorization boundary.
 
 ### Database and initial administrator
 
+For local development, copy `.env.example` to `.env` and create the
+`team_task_manager` database in your local MySQL instance before running
+`npm run db:migrate` or `npm run dev`. Development and test processes refuse
+non-local `DB_HOST` values, so they cannot accidentally connect to the live
+database. Production deployments continue to use their separately configured
+production environment variables.
+
 1. Configure the MySQL and JWT environment variables in `.env`. Remote
    database connections use TLS by default; set `DB_SSL=true` to require TLS
    explicitly or `DB_SSL=false` only for a trusted database that does not
