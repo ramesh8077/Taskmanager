@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { LiveKitRoom, RoomAudioRenderer, VideoConference, useParticipants, useRoomContext } from "@livekit/components-react";
-import { RoomEvent, Track } from "livekit-client";
+import { DisconnectReason, RoomEvent, Track } from "livekit-client";
 import API from "@/lib/axios";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import { useAuth } from "@/context/AuthContext";
@@ -424,7 +424,19 @@ function clock(value: string | null) {
   return new Intl.DateTimeFormat("en-IN", { timeStyle: "short" }).format(new Date(value));
 }
 
-export default function MeetingRoom({ meetingId }: { meetingId: string }) {
+export interface ActiveMeetingState {
+  meetingId: string;
+  title?: string;
+  inCall: boolean;
+}
+
+export default function MeetingRoom({
+  meetingId,
+  onCallStateChange,
+}: {
+  meetingId: string;
+  onCallStateChange?: (state: ActiveMeetingState) => void;
+}) {
   const router = useRouter();
   const { user } = useAuth();
   const [meeting, setMeeting] = useState<Meeting | null>(null);
@@ -502,9 +514,27 @@ export default function MeetingRoom({ meetingId }: { meetingId: string }) {
     }
   }, [meetingId, router]);
 
-  function handleRoomDisconnected() {
+  useEffect(() => {
+    onCallStateChange?.({
+      meetingId,
+      title: meeting?.title,
+      inCall: Boolean(joinInfo),
+    });
+  }, [joinInfo, meeting?.title, meetingId, onCallStateChange]);
+
+  useEffect(() => () => {
+    onCallStateChange?.({
+      meetingId,
+      title: undefined,
+      inCall: false,
+    });
+  }, [meetingId, onCallStateChange]);
+
+  function handleRoomDisconnected(reason?: DisconnectReason) {
     if (leaving.current) return;
-    setError("Call connection band ho gayi.");
+    if (reason !== DisconnectReason.CLIENT_INITIATED) {
+      setError("Call connection band ho gayi.");
+    }
     void leave(false).then(() => loadMeeting());
   }
 
@@ -602,7 +632,14 @@ export default function MeetingRoom({ meetingId }: { meetingId: string }) {
             {meeting && <p>{scheduledLabel} · {meeting.durationMinutes} minutes · Hosted by {meeting.host?.name}</p>}
           </div>
           <div className={styles.roomActions}>
-            <button type="button" className={styles.secondaryButton} onClick={() => router.push("/dashboard/meetings")}>Back to meetings</button>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              title={joinInfo ? "Keep the call active while using other pages" : undefined}
+              onClick={() => router.push("/dashboard/meetings")}
+            >
+              {joinInfo ? "Minimize call" : "Back to meetings"}
+            </button>
             {isHost && meeting?.status === "SCHEDULED" && !joinInfo && (
               <button className={styles.secondaryButton} onClick={() => void cancelMeeting()} disabled={busy}>Cancel meeting</button>
             )}

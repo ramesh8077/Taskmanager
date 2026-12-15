@@ -1379,3 +1379,45 @@ test("computeMergedWorkMinutes deduplicates overlapping sessions (2026-12-11 09:
   ]);
   assert.equal(splitSum, 480);
 });
+
+test("getMonthlyWorkLogForCalendar strictly scopes tickets to userId inside Op.and (prevents Op.or overwrite)", async () => {
+  const { Op } = db.Sequelize;
+  const origTaskFindAll = db.Task.findAll;
+  const origTicketFindAll = db.Ticket.findAll;
+  const origTimesheetFindAll = db.TimesheetEntry.findAll;
+
+  let capturedTicketWhere = null;
+  let capturedTaskWhere = null;
+
+  try {
+    db.Task.findAll = async ({ where }) => {
+      capturedTaskWhere = where;
+      return [];
+    };
+    db.Ticket.findAll = async ({ where }) => {
+      capturedTicketWhere = where;
+      return [];
+    };
+    db.TimesheetEntry.findAll = async () => [];
+
+    await getMonthlyWorkLogForCalendar({
+      userId: 42,
+      startDate: "2026-12-01",
+      endDate: "2026-12-31",
+      timezone: "Asia/Kolkata",
+      todayDate: "2026-12-15",
+    });
+
+    assert.equal(capturedTaskWhere.assignedTo, 42);
+    assert.ok(Array.isArray(capturedTicketWhere[Op.and]));
+    assert.equal(capturedTicketWhere[Op.and].length, 2);
+    assert.deepEqual(capturedTicketWhere[Op.and][0], {
+      [Op.or]: [{ assignedTo: 42 }, { resolvedBy: 42 }],
+    });
+    assert.ok(Array.isArray(capturedTicketWhere[Op.and][1][Op.or]));
+  } finally {
+    db.Task.findAll = origTaskFindAll;
+    db.Ticket.findAll = origTicketFindAll;
+    db.TimesheetEntry.findAll = origTimesheetFindAll;
+  }
+});

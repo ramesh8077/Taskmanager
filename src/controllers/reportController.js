@@ -8,6 +8,7 @@ const {
   isLateCheckIn,
 } = require("../lib/attendanceHelpers");
 const { loadLivePresenceMap } = require("../lib/attendanceLinkHelpers");
+const { buildWorkReport, sendWorkReportEmail } = require("../lib/workReportEmails");
 
 const { Task, Ticket, User, AttendanceSetting, AttendanceRecord, AttendanceHoliday } = db;
 
@@ -227,4 +228,62 @@ async function getWorkspaceReport(req, res) {
   }
 }
 
-module.exports = { getWorkspaceReport };
+async function previewWorkReportEmail(req, res) {
+  try {
+    const type = String(req.query?.type || "todo").toLowerCase();
+    if (!["todo", "eod", "monthly"].includes(type)) {
+      return res.status(400).json({ success: false, message: "Report type must be todo, eod, or monthly." });
+    }
+    const targetDate = req.query?.date && /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date))
+      ? String(req.query.date)
+      : null;
+    const month = req.query?.month && /^\d{4}-\d{2}$/.test(String(req.query.month))
+      ? String(req.query.month)
+      : null;
+
+    const report = await buildWorkReport({ type, targetDate, month });
+    return res.status(200).json({ success: true, data: report });
+  } catch (error) {
+    console.error("Preview Work Report Email Error:", error);
+    return res.status(500).json({ success: false, message: "Unable to preview work report email." });
+  }
+}
+
+async function sendWorkReportEmailNow(req, res) {
+  try {
+    const type = String(req.body?.type || "todo").toLowerCase();
+    if (!["todo", "eod", "monthly"].includes(type)) {
+      return res.status(400).json({ success: false, message: "Report type must be todo, eod, or monthly." });
+    }
+    const targetDate = req.body?.date && /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.date))
+      ? String(req.body.date)
+      : null;
+    const month = req.body?.month && /^\d{4}-\d{2}$/.test(String(req.body.month))
+      ? String(req.body.month)
+      : null;
+    const recipientOverride = req.body?.to ? String(req.body.to).trim() : null;
+    const force = req.body?.force !== false;
+
+    const result = await sendWorkReportEmail({
+      type,
+      targetDate,
+      month,
+      recipientOverride,
+      force,
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Work report (${type}) processed (${result.sentCount || 0} dispatched).`,
+      data: result,
+    });
+  } catch (error) {
+    console.error("Send Work Report Email Error:", error);
+    return res.status(500).json({ success: false, message: "Unable to send work report email." });
+  }
+}
+
+module.exports = {
+  getWorkspaceReport,
+  previewWorkReportEmail,
+  sendWorkReportEmailNow,
+};

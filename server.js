@@ -25,6 +25,7 @@ const apiResponse = require("./src/middlewares/apiResponse");
 const { emitDeadlineNotifications } = require("./src/controllers/ticketWorkflowController");
 const { emitMissedCheckoutReminders } = require("./src/controllers/attendanceController");
 const { sendDailyHrDigest, emitPendingLeaveReminders } = require("./src/lib/hrDigest");
+const { runScheduledWorkReports } = require("./src/lib/workReportEmails");
 const { postDailyCelebrationsToChat } = require("./src/lib/celebrations");
 const { attachRealtimeNotifications } = require("./src/lib/realtimeNotifications");
 
@@ -173,6 +174,9 @@ const startServer = async () => {
     sendDailyHrDigest({ force: false }).catch((error) => {
       console.error("Unable to send daily HR digest:", error);
     });
+    runScheduledWorkReports().catch((error) => {
+      console.error("Unable to run scheduled work reports:", error);
+    });
     postDailyCelebrationsToChat().catch((error) => {
       console.error("Unable to post daily celebrations:", error);
     });
@@ -190,10 +194,13 @@ const startServer = async () => {
         console.error("Unable to post daily celebrations:", error);
       });
     }, 60 * 60 * 1000).unref();
-    // Check every 5 minutes so the 10:30 AM Daily HR Digest dispatches promptly
+    // Check every 5 minutes so the 10:30 AM Daily HR Digest and To-Do / EOD / Monthly emails dispatch promptly
     setInterval(() => {
       sendDailyHrDigest({ force: false }).catch((error) => {
         console.error("Unable to send scheduled daily HR digest:", error);
+      });
+      runScheduledWorkReports().catch((error) => {
+        console.error("Unable to run scheduled work reports:", error);
       });
     }, 5 * 60 * 1000).unref();
 

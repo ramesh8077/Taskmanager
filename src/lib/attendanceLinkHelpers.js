@@ -582,8 +582,10 @@ async function getMonthlyWorkLogForCalendar({ userId, startDate, endDate, timezo
     }),
     db.Ticket.findAll({
       where: {
-        [Op.or]: [{ assignedTo: userId }, { resolvedBy: userId }],
-        [Op.or]: ticketOr,
+        [Op.and]: [
+          { [Op.or]: [{ assignedTo: userId }, { resolvedBy: userId }] },
+          { [Op.or]: ticketOr },
+        ],
       },
       attributes: [
         "id",

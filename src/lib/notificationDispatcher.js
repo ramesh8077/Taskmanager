@@ -1,4 +1,36 @@
+const nodemailer = require("nodemailer");
 const db = require("../models");
+
+function normalizeSmtpPass(raw) {
+  const value = String(raw || "").trim();
+  const host = String(process.env.SMTP_HOST || "smtp.gmail.com").trim().toLowerCase();
+  if (host.includes("gmail.com") || host.includes("google")) {
+    return value.replace(/[\s-]+/g, "");
+  }
+  return value;
+}
+
+function createSmtpTransporter() {
+  const user = String(process.env.SMTP_USER || "").trim();
+  const pass = normalizeSmtpPass(process.env.SMTP_PASS);
+  if (!user || !pass) return null;
+
+  const host = String(process.env.SMTP_HOST || "smtp.gmail.com").trim();
+  const port = Number(process.env.SMTP_PORT || 465);
+  const secure = process.env.SMTP_SECURE !== undefined
+    ? String(process.env.SMTP_SECURE).toLowerCase() === "true"
+    : port === 465;
+
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: { user, pass },
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 20000,
+  });
+}
 
 async function logDelivery({
   userId = null,
@@ -36,8 +68,10 @@ async function logDelivery({
   }
 }
 
-async function sendEmailChannel({ to, subject, text, html }) {
+async function sendEmailChannel({ to, subject, text, html, from = null, replyTo = null }) {
   if (!to) return { status: "SKIPPED", error: "Missing recipient email." };
+
+  const fromAddress = from || process.env.EMAIL_FROM || `TaskManager <${process.env.SMTP_USER}>`;
 
   const webhookUrl = process.env.EMAIL_WEBHOOK_URL;
   if (webhookUrl) {
@@ -50,7 +84,7 @@ async function sendEmailChannel({ to, subject, text, html }) {
             ? { Authorization: `Bearer ${process.env.EMAIL_WEBHOOK_SECRET}` }
             : {}),
         },
-        body: JSON.stringify({ to, subject, text, html }),
+        body: JSON.stringify({ to, subject, text, html, from: fromAddress, ...(replyTo ? { replyTo } : {}) }),
       });
       if (!resp.ok) {
         return { status: "FAILED", error: `Email webhook returned HTTP ${resp.status}` };
@@ -71,10 +105,11 @@ async function sendEmailChannel({ to, subject, text, html }) {
           Authorization: `Bearer ${resendKey}`,
         },
         body: JSON.stringify({
-          from: process.env.EMAIL_FROM || "TaskManager HR <noreply@taskmanager.local>",
+          from: from || process.env.EMAIL_FROM || "TaskManager HR <noreply@taskmanager.local>",
           to: [to],
           subject,
           text,
+          ...(replyTo ? { reply_to: replyTo } : {}),
           ...(html ? { html } : {}),
         }),
       });
@@ -88,9 +123,26 @@ async function sendEmailChannel({ to, subject, text, html }) {
     }
   }
 
+  const transporter = createSmtpTransporter();
+  if (transporter) {
+    try {
+      await transporter.sendMail({
+        from: fromAddress,
+        to,
+        subject,
+        text,
+        ...(replyTo ? { replyTo } : {}),
+        ...(html ? { html } : {}),
+      });
+      return { status: "SENT" };
+    } catch (error) {
+      return { status: "FAILED", error: error.message };
+    }
+  }
+
   return {
     status: "SIMULATED",
-    error: "No EMAIL_WEBHOOK_URL or RESEND_API_KEY configured; alert logged for audit.",
+    error: "No SMTP, EMAIL_WEBHOOK_URL, or RESEND_API_KEY configured; alert logged for audit.",
   };
 }
 

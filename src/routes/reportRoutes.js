@@ -1,8 +1,14 @@
 const express = require("express");
 const router = express.Router();
 const { verifyToken, requirePermission } = require("../middlewares/authMiddleware");
-const { getWorkspaceReport } = require("../controllers/reportController");
+const {
+  getWorkspaceReport,
+  previewWorkReportEmail,
+  sendWorkReportEmailNow,
+} = require("../controllers/reportController");
 
 router.get("/", verifyToken, requirePermission("report:view:any"), getWorkspaceReport);
+router.get("/email/preview", verifyToken, requirePermission("report:view:any"), previewWorkReportEmail);
+router.post("/email/send", verifyToken, requirePermission("report:view:any"), sendWorkReportEmailNow);
 
 module.exports = router;

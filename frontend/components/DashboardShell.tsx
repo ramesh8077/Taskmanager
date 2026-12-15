@@ -1,12 +1,24 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type CSSProperties, type ReactNode } from "react";
 import Sidebar from "@/components/Sidebar";
 import NotificationCenter from "@/components/NotificationCenter";
 import AiAssistantWidget from "@/components/AiAssistantWidget";
 import AttendancePunchButton from "@/components/AttendancePunchButton";
+import MeetingRoom, { type ActiveMeetingState } from "@/components/MeetingRoom";
 import { useTheme } from "@/context/ThemeContext";
 import { usePathname, useRouter } from "next/navigation";
+
+const OFFSCREEN_MEETING_STYLE: CSSProperties = {
+  position: "fixed",
+  left: "-10000px",
+  top: 0,
+  width: "1280px",
+  height: "720px",
+  opacity: 0,
+  pointerEvents: "none",
+  overflow: "hidden",
+};
 
 export default function DashboardShell({ children }: { children: ReactNode }) {
   const { isDark, toggleTheme } = useTheme();
@@ -15,14 +27,27 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const isChatView = pathname === "/dashboard/chat";
-  const isMeetingRoom = /^\/dashboard\/meetings\/[^/]+$/.test(pathname);
-  const [keptMeeting, setKeptMeeting] = useState<{ pathname: string; node: ReactNode } | null>(null);
+  const meetingMatch = pathname.match(/^\/dashboard\/meetings\/([^/]+)$/);
+  const routeMeetingId = meetingMatch?.[1] ? decodeURIComponent(meetingMatch[1]) : null;
+  const [activeCall, setActiveCall] = useState<{ meetingId: string; title?: string } | null>(null);
 
-  // Keep the meeting page (and its LiveKitRoom) mounted across dashboard route
-  // changes. LiveKit disconnects as soon as its owning component unmounts.
-  if (isMeetingRoom && keptMeeting?.pathname !== pathname) {
-    setKeptMeeting({ pathname, node: children });
-  }
+  const handleCallStateChange = useCallback((state: ActiveMeetingState) => {
+    setActiveCall((current) => {
+      if (state.inCall) {
+        if (current?.meetingId === state.meetingId && current?.title === state.title) return current;
+        return { meetingId: state.meetingId, title: state.title };
+      }
+      if (current?.meetingId === state.meetingId) return null;
+      return current;
+    });
+  }, []);
+
+  // Keep any joined MeetingRoom mounted directly outside Next.js `children` so
+  // route navigation never unmounts <LiveKitRoom> and disconnects the call.
+  const persistentMeetingIds = Array.from(
+    new Set([activeCall?.meetingId, routeMeetingId].filter((id): id is string => Boolean(id)))
+  );
+  const showFloatingCallPill = Boolean(activeCall && routeMeetingId !== activeCall.meetingId);
 
   return (
     <div className={`dashboard-shell${isChatView ? " is-chat-view" : ""}`}>
@@ -65,20 +90,42 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
           </button>
         </header>
         <main className="dashboard-main">
-          {isMeetingRoom && keptMeeting?.pathname === pathname ? keptMeeting.node : children}
-          {!isMeetingRoom && keptMeeting && (
-            <>
-              <div aria-hidden="true" style={{ display: "none" }}>
-                {keptMeeting.node}
-              </div>
-              <button
-                type="button"
-                onClick={() => router.push(keptMeeting.pathname)}
-                style={{ position: "fixed", right: 20, bottom: 20, zIndex: 1000, border: 0, borderRadius: 999, padding: "12px 18px", background: "#dc2626", color: "white", fontWeight: 700, boxShadow: "0 8px 24px rgba(0,0,0,.22)", cursor: "pointer" }}
+          {!routeMeetingId ? children : null}
+          {persistentMeetingIds.map((meetingId) => {
+            const isVisible = routeMeetingId === meetingId;
+            return (
+              <div
+                key={meetingId}
+                aria-hidden={!isVisible}
+                inert={!isVisible}
+                style={isVisible ? { width: "100%" } : OFFSCREEN_MEETING_STYLE}
               >
-                Meeting in progress · Return to call
-              </button>
-            </>
+                <MeetingRoom meetingId={meetingId} onCallStateChange={handleCallStateChange} />
+              </div>
+            );
+          })}
+          {showFloatingCallPill && activeCall && (
+            <button
+              type="button"
+              onClick={() => router.push(`/dashboard/meetings/${encodeURIComponent(activeCall.meetingId)}`)}
+              style={{
+                position: "fixed",
+                left: "50%",
+                bottom: 20,
+                transform: "translateX(-50%)",
+                zIndex: 1000,
+                border: 0,
+                borderRadius: 999,
+                padding: "11px 18px",
+                background: "#dc2626",
+                color: "white",
+                fontWeight: 700,
+                boxShadow: "0 8px 24px rgba(0,0,0,.22)",
+                cursor: "pointer",
+              }}
+            >
+              {activeCall.title ? `${activeCall.title} · Return to call` : "Meeting in progress · Return to call"}
+            </button>
           )}
         </main>
         <AiAssistantWidget />

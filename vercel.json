@@ -33,5 +33,15 @@
       "src": "/(.*)",
       "dest": "/frontend/$1"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/work-reports?slot=morning",
+      "schedule": "0 4 * * *"
+    },
+    {
+      "path": "/api/cron/work-reports?slot=eod",
+      "schedule": "30 12 * * *"
+    }
   ]
 }

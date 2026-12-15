@@ -1687,11 +1687,15 @@ async function fetchUserProductivity(userId, startDate, endDate) {
     }),
     Ticket.count({
       where: {
-        [Op.or]: [{ resolvedBy: userId }, { assignedTo: userId }],
         status: { [Op.in]: ["Resolved", "Closed", "DONE"] },
-        [Op.or]: [
-          { resolvedAt: { [Op.between]: [startDt, endDt] } },
-          { resolvedAt: null, updatedAt: { [Op.between]: [startDt, endDt] } },
+        [Op.and]: [
+          { [Op.or]: [{ resolvedBy: userId }, { assignedTo: userId }] },
+          {
+            [Op.or]: [
+              { resolvedAt: { [Op.between]: [startDt, endDt] } },
+              { resolvedAt: null, updatedAt: { [Op.between]: [startDt, endDt] } },
+            ],
+          },
         ],
       },
     }),
@@ -2434,11 +2438,15 @@ async function getTeamOverview(req, res) {
           }),
           Ticket.findAll({
             where: {
-              [Op.or]: [{ resolvedBy: { [Op.in]: memberIds } }, { assignedTo: { [Op.in]: memberIds } }],
               status: { [Op.in]: ["Resolved", "Closed", "DONE"] },
-              [Op.or]: [
-                { resolvedAt: { [Op.between]: [startDt, endDt] } },
-                { resolvedAt: null, updatedAt: { [Op.between]: [startDt, endDt] } },
+              [Op.and]: [
+                { [Op.or]: [{ resolvedBy: { [Op.in]: memberIds } }, { assignedTo: { [Op.in]: memberIds } }] },
+                {
+                  [Op.or]: [
+                    { resolvedAt: { [Op.between]: [startDt, endDt] } },
+                    { resolvedAt: null, updatedAt: { [Op.between]: [startDt, endDt] } },
+                  ],
+                },
               ],
             },
             attributes: ["resolvedBy", "assignedTo"],
@@ -3192,10 +3200,14 @@ async function getDashboardToday(req, res) {
       }),
       Ticket.findAll({
         where: {
-          [Op.or]: [{ assignedTo: req.user.id }, { resolvedBy: req.user.id }],
-          [Op.or]: [
-            { updatedAt: { [Op.between]: [dayStart, dayEnd] } },
-            { resolvedAt: { [Op.between]: [dayStart, dayEnd] } },
+          [Op.and]: [
+            { [Op.or]: [{ assignedTo: req.user.id }, { resolvedBy: req.user.id }] },
+            {
+              [Op.or]: [
+                { updatedAt: { [Op.between]: [dayStart, dayEnd] } },
+                { resolvedAt: { [Op.between]: [dayStart, dayEnd] } },
+              ],
+            },
           ],
         },
         attributes: ["id", "ticketId", "title", "status", "priority"],

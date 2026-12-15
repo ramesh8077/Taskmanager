@@ -36,6 +36,11 @@ const aiRoutes = require("../src/routes/aiRoutes");
 const attendanceRoutes = require("../src/routes/attendanceRoutes");
 const leaveRoutes = require("../src/routes/leaveRoutes");
 const timesheetRoutes = require("../src/routes/timesheetRoutes");
+const { verifyToken } = require("../src/middlewares/authMiddleware");
+const { can } = require("../src/lib/rbac");
+const { runScheduledWorkReports } = require("../src/lib/workReportEmails");
+const { sendDailyHrDigest, emitPendingLeaveReminders } = require("../src/lib/hrDigest");
+const { postDailyCelebrationsToChat } = require("../src/lib/celebrations");
 
 // ─── Import Database ────────────────────────────────────────────────────────
 
@@ -155,6 +160,53 @@ app.get("/api/health", (req, res) => {
     message: "Team Task Manager API is running on Vercel!",
     timestamp: new Date().toISOString(),
   });
+});
+
+app.get("/api/cron/work-reports", async (req, res) => {
+  const cronSecret = process.env.CRON_SECRET;
+  const authHeader = String(req.headers.authorization || "");
+  const hasCronSecret = Boolean(cronSecret && authHeader === `Bearer ${cronSecret}`);
+
+  if (!hasCronSecret) {
+    let authorizedManager = false;
+    await new Promise((resolve) => {
+      verifyToken(req, res, () => {
+        if (can(req.user, "report:view:any")) authorizedManager = true;
+        resolve();
+      });
+      if (!authHeader && !req.cookies?.token) resolve();
+    });
+    if (!authorizedManager) {
+      if (res.headersSent) return;
+      return res.status(401).json({
+        success: false,
+        message: "Unauthorized cron trigger. Configure CRON_SECRET on Vercel or authenticate as Manager.",
+      });
+    }
+  }
+
+  try {
+    const [workReports, hrDigest, celebrations, pendingLeaveReminders] = await Promise.all([
+      runScheduledWorkReports(),
+      sendDailyHrDigest({ force: false }).catch((err) => ({ error: err.message })),
+      postDailyCelebrationsToChat().catch((err) => ({ error: err.message })),
+      emitPendingLeaveReminders().catch((err) => ({ error: err.message })),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        slot: req.query?.slot || "scheduled",
+        workReports,
+        hrDigest,
+        celebrations,
+        pendingLeaveReminders,
+      },
+    });
+  } catch (error) {
+    console.error("Vercel Cron Work Reports Error:", error);
+    return res.status(500).json({ success: false, message: "Cron execution failed." });
+  }
 });
 
 // ─── API Routes ─────────────────────────────────────────────────────────────
