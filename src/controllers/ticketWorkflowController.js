@@ -7,6 +7,50 @@ const { can } = require("../lib/rbac");
 const { hasValidImageSignature } = require("../lib/commentImageUpload");
 const { notifyCommentRecipients } = require("../lib/commentNotifications");
 const {
+  buildTicketResolvedChatMessage,
+  buildTicketClosedChatMessage,
+  buildProcessingCompleteChatMessage,
+  resolveActorName,
+  postActivityToChat,
+} = require("../lib/chatActivity");
+
+async function emitTicketStatusChat({ ticket, previousStatus, nextStatus, actor, resolutionNote }) {
+  try {
+    if (!ticket || previousStatus === nextStatus) return;
+    const actorId = actor?.id || ticket.resolvedBy || ticket.createdBy;
+    const actorName = await resolveActorName(actor);
+    if (nextStatus === "Resolved") {
+      await postActivityToChat({
+        userId: actorId,
+        message: buildTicketResolvedChatMessage({
+          id: ticket.id,
+          title: ticket.title,
+          actorName,
+        }),
+      });
+    } else if (nextStatus === "Closed") {
+      await postActivityToChat({
+        userId: actorId,
+        message: buildTicketClosedChatMessage({
+          id: ticket.id,
+          title: ticket.title,
+        }),
+      });
+      await postActivityToChat({
+        userId: actorId,
+        message: buildProcessingCompleteChatMessage({
+          type: "ticket",
+          id: ticket.id,
+          title: ticket.title,
+          completionMessage: resolutionNote || ticket.rootCause || null,
+        }),
+      });
+    }
+  } catch (error) {
+    console.error("Ticket status chat notification failed:", error?.message || error);
+  }
+}
+const {
   isManager,
   canAssignTask,
   canManageDeadlines,
@@ -377,6 +421,13 @@ async function updateTicketStatus(req, res) {
         }
       });
     }
+    emitTicketStatusChat({
+      ticket,
+      previousStatus,
+      nextStatus: ticket.status,
+      actor: req.user,
+      resolutionNote,
+    });
     return res.status(200).json({ success: true, data: { ticket } });
   } catch (error) {
     console.error("❌ Update Ticket Status Error:", error);
@@ -549,6 +600,13 @@ async function resolveLegacyTicket(req, res) {
         dedupeKey: `ticket:${ticket.id}:resolved:${Date.now()}`,
       }, transaction);
     });
+    emitTicketStatusChat({
+      ticket,
+      previousStatus: oldStatus,
+      nextStatus: ticket.status,
+      actor: req.user,
+      resolutionNote: resolutionNote || rootCause,
+    });
     return res.status(200).json({ success: true, data: { ticket } });
   } catch (error) {
     console.error("❌ Resolve Ticket Error:", error);
@@ -690,9 +748,10 @@ async function updateTicket(req, res) {
       }
     }
 
+    const previousStatus = ticket.status;
     await db.sequelize.transaction(async (transaction) => {
       const historyEntries = [];
-      const oldStatus = ticket.status;
+      const oldStatus = previousStatus;
       const oldProgress = ticket.progress;
       const oldDeadline = ticket.deadline;
       const oldAssignedTo = ticket.assignedTo;
@@ -846,6 +905,14 @@ async function updateTicket(req, res) {
 
     const refreshed = await Ticket.findByPk(ticket.id, { include: ticketIncludes() });
     if (refreshed) await redactUnauthorizedLinks(refreshed, req.user);
+
+    emitTicketStatusChat({
+      ticket: refreshed || ticket,
+      previousStatus,
+      nextStatus: (refreshed || ticket).status,
+      actor: req.user,
+      resolutionNote: changes.resolutionNote || (refreshed || ticket).rootCause,
+    });
 
     return res.status(200).json({
       success: true,

@@ -4,6 +4,12 @@ const { can } = require("../lib/rbac");
 const { isManager } = require("../lib/permissions");
 const { visibleUserIds } = require("../lib/queryFilters");
 const { postDailyCelebrationsToChat } = require("../lib/celebrations");
+const {
+  buildPunchInChatMessage,
+  buildPunchOutChatMessage,
+  resolveActorName,
+  postActivityToChat,
+} = require("../lib/chatActivity");
 const { triggerRealtimePoll } = require("../lib/realtimeNotifications");
 const { checkAssignmentAvailability, computeLeaveImpact, getMonthlyWorkLogForCalendar } = require("../lib/attendanceLinkHelpers");
 const {
@@ -881,6 +887,16 @@ async function checkIn(req, res) {
 
       (async () => {
         try {
+          const actorName = await resolveActorName(req.user);
+          await postActivityToChat({
+            userId: req.user.id,
+            message: buildPunchInChatMessage({
+              name: actorName,
+              at: now,
+              timezone: effectiveRules.timezone,
+            }),
+          });
+
           if (becameLateFirstCheckIn) {
             const localIn = formatTimeInTimezone(now, effectiveRules.timezone);
             await dispatchMultiChannelAlert({
@@ -1119,9 +1135,12 @@ async function checkOut(req, res) {
     const longitude = req.body?.longitude ?? null;
     const now = new Date();
 
+    let checkoutTimezone = DEFAULT_SETTINGS.timezone;
+
     const outcome = await db.sequelize.transaction(async (transaction) => {
       const workspaceSettings = await loadSettings(transaction);
       const { effectiveRules } = await loadEffectiveRulesForUser(req.user, workspaceSettings, transaction);
+      checkoutTimezone = effectiveRules.timezone || DEFAULT_SETTINGS.timezone;
       const todayDate = formatDateInTimezone(now, effectiveRules.timezone);
 
       await closeStaleOpenSessions(req.user, effectiveRules, todayDate, transaction);
@@ -1192,6 +1211,18 @@ async function checkOut(req, res) {
     if (postEodToChat) {
       triggerRealtimePoll();
     }
+
+    (async () => {
+      const actorName = await resolveActorName(req.user);
+      await postActivityToChat({
+        userId: req.user.id,
+        message: buildPunchOutChatMessage({
+          name: actorName,
+          at: now,
+          timezone: checkoutTimezone,
+        }),
+      });
+    })().catch(() => {});
 
     return res.status(200).json({
       success: true,

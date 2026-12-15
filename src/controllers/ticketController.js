@@ -8,6 +8,12 @@ const { isManager, canManageDeadlines } = require("../lib/permissions");
 const { can } = require("../lib/rbac");
 const { visibleUserIds, assignableTicketUserIds, buildTicketQuery } = require("../lib/queryFilters");
 const {
+  buildWorkItemCreatedChatMessage,
+  buildTicketResolvedChatMessage,
+  resolveActorName,
+  postActivityToChat,
+} = require("../lib/chatActivity");
+const {
   scopedTicketByIdQuery,
   scopedUserQuery,
 } = require("../lib/scope");
@@ -164,6 +170,19 @@ const createTicket = async (req, res) => {
       }
       return createdTicket;
     });
+
+    (async () => {
+      const actorName = await resolveActorName(req.user);
+      await postActivityToChat({
+        userId: req.user.id,
+        message: buildWorkItemCreatedChatMessage({
+          type: "ticket",
+          id: ticket.id,
+          title: ticket.title,
+          actorName,
+        }),
+      });
+    })().catch(() => {});
 
     return res.status(201).json({
       success: true,
@@ -349,6 +368,20 @@ const resolveTicket = async (req, res) => {
         );
       }
     });
+
+    if (oldStatus !== "Resolved") {
+      (async () => {
+        const actorName = await resolveActorName(req.user);
+        await postActivityToChat({
+          userId: req.user.id,
+          message: buildTicketResolvedChatMessage({
+            id: ticket.id,
+            title: ticket.title,
+            actorName,
+          }),
+        });
+      })().catch(() => {});
+    }
 
     return res.status(200).json({
       success: true,

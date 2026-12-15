@@ -29,6 +29,12 @@ const db = require("../models");
 const { can } = require("../lib/rbac");
 const { hasValidImageSignature } = require("../lib/commentImageUpload");
 const { notifyCommentRecipients } = require("../lib/commentNotifications");
+const {
+  buildWorkItemCreatedChatMessage,
+  buildProcessingCompleteChatMessage,
+  resolveActorName,
+  postActivityToChat,
+} = require("../lib/chatActivity");
 
 const Task = db.Task;
 const Project = db.Project;
@@ -217,6 +223,19 @@ const createTask = async (req, res) => {
         ],
       });
     });
+
+    (async () => {
+      const actorName = await resolveActorName(req.user);
+      await postActivityToChat({
+        userId: req.user.id,
+        message: buildWorkItemCreatedChatMessage({
+          type: "task",
+          id: taskWithDetails.id,
+          title: taskWithDetails.title,
+          actorName,
+        }),
+      });
+    })().catch(() => {});
 
     return res.status(201).json({
       success: true,
@@ -743,9 +762,11 @@ const updateStatus = async (req, res) => {
     }
 
     // ── Log status change in history ──────────────────────────────────────
+    let becameCompleted = false;
     await db.sequelize.transaction(async (transaction) => {
       const oldStatus = task.status;
       const oldProgress = task.progress;
+      becameCompleted = oldStatus !== status && status === "Completed";
       if (oldStatus !== status) {
         const historyNewValue = status === "Completed"
           ? `Completed by: ${completedBy.trim()} on ${completedAt}`
@@ -803,6 +824,18 @@ const updateStatus = async (req, res) => {
     const updatedTask = await findVisibleTask(req.user, id, {
       include: [{ model: Project, as: "project", attributes: ["id", "title", "createdBy"] }],
     });
+
+    if (becameCompleted && updatedTask) {
+      postActivityToChat({
+        userId: req.user.id,
+        message: buildProcessingCompleteChatMessage({
+          type: "task",
+          id: updatedTask.id,
+          title: updatedTask.title,
+          completionMessage: `Completed by ${completedBy.trim()} on ${completedAt}`,
+        }),
+      }).catch(() => {});
+    }
 
     return res.status(200).json({
       success: true,
