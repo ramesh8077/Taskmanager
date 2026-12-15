@@ -23,6 +23,7 @@ const {
   isLateCheckIn,
   isEarlyCheckOut,
   capDailyMinutes,
+  computeMergedWorkMinutes,
   computeOvertimeAndDeficit,
   computeLateByMinutes,
   summarizeWorkModes,
@@ -1352,4 +1353,29 @@ test("auto check-in always defaults to WFO (Office) and switchWorkMode changes m
     db.GeoFenceLocation.findAll = origGeoAll;
     db.AttendanceRequest.findOne = origReqOne;
   }
+});
+
+test("computeMergedWorkMinutes deduplicates overlapping sessions (2026-12-11 09:28-17:40 & 09:28-17:38 -> 8h 12m)", () => {
+  const s1In = parseLocalTimeToUtc("2026-12-11", "09:28:00", "Asia/Kolkata");
+  const s1Out = parseLocalTimeToUtc("2026-12-11", "17:40:00", "Asia/Kolkata");
+  const s2In = parseLocalTimeToUtc("2026-12-11", "09:28:00", "Asia/Kolkata");
+  const s2Out = parseLocalTimeToUtc("2026-12-11", "17:38:00", "Asia/Kolkata");
+
+  const merged = computeMergedWorkMinutes([
+    { sessionType: "WORK", checkInAt: s1In, checkOutAt: s1Out, durationMinutes: 492 },
+    { sessionType: "WORK", checkInAt: s2In, checkOutAt: s2Out, durationMinutes: 490 },
+  ]);
+  assert.equal(merged, 492);
+
+  // Non-overlapping WFO + WFH sessions still sum fully
+  const wfoIn = parseLocalTimeToUtc("2026-12-11", "09:30:00", "Asia/Kolkata");
+  const wfoOut = parseLocalTimeToUtc("2026-12-11", "16:00:00", "Asia/Kolkata");
+  const wfhIn = parseLocalTimeToUtc("2026-12-11", "20:00:00", "Asia/Kolkata");
+  const wfhOut = parseLocalTimeToUtc("2026-12-11", "21:30:00", "Asia/Kolkata");
+
+  const splitSum = computeMergedWorkMinutes([
+    { sessionType: "WORK", checkInAt: wfoIn, checkOutAt: wfoOut, durationMinutes: 390 },
+    { sessionType: "WORK", checkInAt: wfhIn, checkOutAt: wfhOut, durationMinutes: 90 },
+  ]);
+  assert.equal(splitSum, 480);
 });

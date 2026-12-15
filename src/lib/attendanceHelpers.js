@@ -271,6 +271,61 @@ function computeDurationMinutes(checkInAt, checkOutAt) {
   return Math.max(0, Math.round((end - start) / 60000));
 }
 
+function computeMergedWorkMinutes(sessions = [], now = null) {
+  const intervals = [];
+  let fallbackSum = 0;
+
+  for (const s of sessions) {
+    if (!s || (s.sessionType && s.sessionType !== "WORK")) continue;
+    const endAt = s.checkOutAt || now;
+    if (!endAt) continue;
+
+    const startMs = s.checkInAt ? new Date(s.checkInAt).getTime() : NaN;
+    const endMs = new Date(endAt).getTime();
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      if (s.checkOutAt) fallbackSum += Number(s.durationMinutes || 0);
+      continue;
+    }
+
+    const dur = s.checkOutAt
+      ? Number(s.durationMinutes ?? computeDurationMinutes(s.checkInAt, s.checkOutAt))
+      : computeDurationMinutes(s.checkInAt, endAt);
+    intervals.push({ startMs, endMs, dur });
+  }
+
+  if (!intervals.length) return fallbackSum;
+
+  intervals.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+  let hasOverlap = false;
+  for (let i = 1; i < intervals.length; i += 1) {
+    if (intervals[i].startMs < intervals[i - 1].endMs) {
+      hasOverlap = true;
+      break;
+    }
+  }
+
+  if (!hasOverlap) {
+    return fallbackSum + intervals.reduce((sum, item) => sum + Math.max(0, item.dur), 0);
+  }
+
+  const merged = [{ startMs: intervals[0].startMs, endMs: intervals[0].endMs }];
+  for (let i = 1; i < intervals.length; i += 1) {
+    const prev = merged[merged.length - 1];
+    const curr = intervals[i];
+    if (curr.startMs <= prev.endMs) {
+      prev.endMs = Math.max(prev.endMs, curr.endMs);
+    } else {
+      merged.push({ startMs: curr.startMs, endMs: curr.endMs });
+    }
+  }
+
+  const mergedMinutes = merged.reduce(
+    (sum, item) => sum + Math.max(0, Math.round((item.endMs - item.startMs) / 60000)),
+    0
+  );
+  return fallbackSum + mergedMinutes;
+}
+
 function capDailyMinutes(rawMinutes, dailyHoursCap = DEFAULT_SETTINGS.dailyHoursCap) {
   const maxMinutes = Math.max(0, Math.round(Number(dailyHoursCap || 8) * 60));
   return Math.min(Math.max(0, Number(rawMinutes || 0)), maxMinutes);
@@ -895,6 +950,7 @@ module.exports = {
   isLateCheckIn,
   isEarlyCheckOut,
   computeDurationMinutes,
+  computeMergedWorkMinutes,
   capDailyMinutes,
   computeOvertimeAndDeficit,
   computeLateByMinutes,

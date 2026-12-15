@@ -20,6 +20,7 @@ const {
   isLateCheckIn,
   isEarlyCheckOut,
   computeDurationMinutes,
+  computeMergedWorkMinutes,
   capDailyMinutes,
   computeOvertimeAndDeficit,
   computeLateByMinutes,
@@ -191,10 +192,8 @@ async function syncRecordSummary(record, effectiveRules, transaction) {
       )
     : null;
 
-  const workMinutes = workSessions.reduce(
-    (sum, s) => sum + (s.checkOutAt ? Number(s.durationMinutes || 0) : 0),
-    0
-  );
+  const closedWorkSessions = workSessions.filter((s) => Boolean(s.checkOutAt));
+  const workMinutes = computeMergedWorkMinutes(closedWorkSessions);
   const breakMinutes = breakSessions.reduce(
     (sum, s) => sum + (s.checkOutAt ? Number(s.durationMinutes || 0) : 0),
     0
@@ -266,10 +265,7 @@ async function syncRecordSummary(record, effectiveRules, transaction) {
 
 function formatTodayPayload(record, sessions, activeSession, effectiveRules, pref, todayDate, holidayInfo, missedCheckOut = null) {
   const now = new Date();
-  const closedWorkMinutes = sessions.reduce(
-    (sum, s) => sum + ((s.sessionType || "WORK") === "WORK" && s.checkOutAt ? Number(s.durationMinutes || 0) : 0),
-    0
-  );
+  const workSessions = sessions.filter((s) => (s.sessionType || "WORK") === "WORK");
   const closedBreakMinutes = sessions.reduce(
     (sum, s) => sum + (s.sessionType === "BREAK" && s.checkOutAt ? Number(s.durationMinutes || 0) : 0),
     0
@@ -279,7 +275,7 @@ function formatTodayPayload(record, sessions, activeSession, effectiveRules, pre
   const isOnBreak = Boolean(activeSession && activeSession.sessionType === "BREAK");
   const isCheckedIn = Boolean(activeSession);
 
-  const liveWorkMinutes = closedWorkMinutes + (activeSession && !isOnBreak ? openMinutes : 0);
+  const liveWorkMinutes = computeMergedWorkMinutes(workSessions, now);
   const liveBreakMinutes = closedBreakMinutes + (isOnBreak ? openMinutes : 0);
   const cappedLiveMinutes = capDailyMinutes(liveWorkMinutes, effectiveRules.dailyHoursCap);
   const { overtimeMinutes, deficitMinutes } = computeOvertimeAndDeficit(liveWorkMinutes, effectiveRules.dailyHoursCap);
@@ -708,6 +704,26 @@ async function checkIn(req, res) {
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
+
+      if (record) {
+        const lockedOpen = await AttendanceSession.findOne({
+          where: { userId: req.user.id, checkOutAt: null },
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (lockedOpen && !isSessionStaleAcrossDay(lockedOpen.checkInAt, now, effectiveRules)) {
+          return { error: lockedOpen.sessionType === "BREAK" ? "ON_BREAK" : "ALREADY_CHECKED_IN" };
+        }
+        if (source === "AUTO") {
+          const existingSessions = await AttendanceSession.findAll({
+            where: { attendanceRecordId: record.id },
+            transaction,
+          });
+          if (existingSessions.length > 0) {
+            return { error: "ALREADY_CHECKED_IN" };
+          }
+        }
+      }
 
       let becameLateFirstCheckIn = false;
 
@@ -1328,6 +1344,52 @@ async function switchWorkMode(req, res) {
   }
 }
 
+function reconcileRecordWithSessions(plain, effectiveRules) {
+  const sessions = Array.isArray(plain.sessions) ? plain.sessions : [];
+  const closedWork = sessions.filter((s) => (s.sessionType || "WORK") === "WORK" && s.checkOutAt);
+  if (!closedWork.length) return plain;
+
+  const mergedMinutes = computeMergedWorkMinutes(closedWork);
+  const hasOpen = sessions.some((s) => !s.checkOutAt);
+  const { overtimeMinutes, deficitMinutes } = computeOvertimeAndDeficit(
+    mergedMinutes,
+    effectiveRules.dailyHoursCap
+  );
+  const coverEval = evaluateLateCover({
+    firstCheckInAt: plain.firstCheckInAt || closedWork[0]?.checkInAt || null,
+    workMinutes: mergedMinutes,
+    settings: effectiveRules,
+    hasOpenSession: hasOpen,
+  });
+  const workModesSummary = summarizeWorkModes(
+    sessions.filter((s) => (s.sessionType || "WORK") === "WORK"),
+    plain.workMode || "WFO"
+  );
+
+  let nextStatus = plain.status;
+  if (nextStatus === "PRESENT" || nextStatus === "LATE") {
+    if (!isLateCheckIn(plain.firstCheckInAt || closedWork[0]?.checkInAt, effectiveRules)) {
+      nextStatus = "PRESENT";
+    } else if (coverEval.coverStatus === "COVERED" || coverEval.coverStatus === "PARTIAL") {
+      nextStatus = "PRESENT";
+    } else {
+      nextStatus = "LATE";
+    }
+  }
+
+  return {
+    ...plain,
+    totalMinutes: mergedMinutes,
+    overtimeMinutes,
+    deficitMinutes: hasOpen ? 0 : deficitMinutes,
+    lateByMinutes: coverEval.lateByMinutes,
+    lateCoveredMinutes: coverEval.lateCoveredMinutes,
+    coverStatus: coverEval.coverStatus,
+    workModesSummary,
+    status: nextStatus,
+  };
+}
+
 async function getCalendar(req, res) {
   try {
     const workspaceSettings = await loadSettings();
@@ -1392,10 +1454,13 @@ async function getCalendar(req, res) {
         holidays: mergedHolidays,
         birthdays,
         workByDate,
-        records: records.map((record) => ({
-          ...record.get({ plain: true }),
-          cappedMinutes: capDailyMinutes(record.totalMinutes, effectiveRules.dailyHoursCap),
-        })),
+        records: records.map((record) => {
+          const reconciled = reconcileRecordWithSessions(record.get({ plain: true }), effectiveRules);
+          return {
+            ...reconciled,
+            cappedMinutes: capDailyMinutes(reconciled.totalMinutes, effectiveRules.dailyHoursCap),
+          };
+        }),
       },
     });
   } catch (error) {
@@ -1450,7 +1515,7 @@ async function getRecords(req, res) {
         timezone: effectiveRules.timezone,
         dailyHoursCap: Number(effectiveRules.dailyHoursCap),
         records: records.map((record) => {
-          const plain = record.get({ plain: true });
+          const plain = reconcileRecordWithSessions(record.get({ plain: true }), effectiveRules);
           const sessions = Array.isArray(plain.sessions) ? plain.sessions : [];
           const breakSessions = sessions.filter((s) => s.sessionType === "BREAK");
           const openWorkMinutes = sessions.reduce(
@@ -1907,7 +1972,23 @@ async function reviewCorrectionRequest(req, res) {
           });
         }
 
-        if (request.correctionType === "MISSED_CHECK_IN" || !targetSession) {
+        if (!targetSession && request.correctionType === "MISSED_CHECK_IN" && parsedIn) {
+          const existingWorkSessions = await AttendanceSession.findAll({
+            where: { attendanceRecordId: record.id, userId: request.userId, sessionType: "WORK" },
+            order: [["checkInAt", "ASC"]],
+            transaction,
+            lock: transaction.LOCK.UPDATE,
+          });
+          const reqStartMs = parsedIn.getTime();
+          const reqEndMs = parsedOut ? parsedOut.getTime() : reqStartMs;
+          targetSession = existingWorkSessions.find((s) => {
+            const sStart = new Date(s.checkInAt).getTime();
+            const sEnd = s.checkOutAt ? new Date(s.checkOutAt).getTime() : sStart;
+            return Math.abs(sStart - reqStartMs) <= 5 * 60000 || (reqStartMs <= sEnd && reqEndMs >= sStart);
+          }) || null;
+        }
+
+        if (!targetSession) {
           if (!parsedIn) return { error: "MISSING_CHECK_IN_TIME" };
           if (parsedOut && parsedOut < parsedIn) return { error: "INVALID_TIME_RANGE" };
           await AttendanceSession.create(

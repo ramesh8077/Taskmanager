@@ -1381,7 +1381,7 @@ export default function AttendanceWorkspace() {
                         setManualStatus(cell.record?.status || "PRESENT");
                         setManualNotes(cell.record?.notes || "");
                       }}
-                      className={`min-h-[96px] rounded-lg border p-1.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 hover:ring-2 hover:ring-sky-500/60 transition-all flex flex-col justify-between gap-1 ${calendarTileClass(
+                      className={`min-h-[96px] rounded-lg border p-1.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 hover:ring-2 hover:ring-sky-500/60 transition-all flex flex-col justify-start gap-1 ${calendarTileClass(
                         cell.record,
                         cell.holiday,
                         cell.dayBirthdays,
