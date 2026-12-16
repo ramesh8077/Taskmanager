@@ -3320,12 +3320,12 @@ async function getMonthlyPunchingReport(req, res) {
 
     const [records, prevRecords, holidayRows] = await Promise.all([
       AttendanceRecord.findAll({
-        where: { userId: scope.userId, date: { [Op.between]: [startDate, endDate] } },
-        order: [["date", "ASC"]],
+        where: { userId: scope.userId, attendanceDate: { [Op.between]: [startDate, endDate] } },
+        order: [["attendanceDate", "ASC"]],
         raw: true,
       }),
       AttendanceRecord.findAll({
-        where: { userId: scope.userId, date: { [Op.between]: [prevStart, prevEnd] } },
+        where: { userId: scope.userId, attendanceDate: { [Op.between]: [prevStart, prevEnd] } },
         raw: true,
       }),
       AttendanceHoliday.findAll({
@@ -3391,17 +3391,18 @@ async function getMonthlyPunchingReport(req, res) {
     let bestStreak = 0;
 
     for (const r of records) {
-      const wm = Number(r.workMinutes || 0);
+      const wm = Number(r.totalMinutes || 0);
       workedMinutes += wm;
-      const dayNum = Number(String(r.date).split("-")[2] || 1);
+      const recDate = String(r.attendanceDate || "");
+      const dayNum = Number(recDate.split("-")[2] || 1);
       const weekIdx = Math.min(3, Math.floor((dayNum - 1) / 7));
       weeklyMinutes[weekIdx] += wm;
 
-      const labelDate = new Date(r.date + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "2-digit" });
+      const labelDate = new Date(recDate + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "2-digit" });
       const inStr = fmtTime(r.firstCheckInAt);
       const outStr = fmtTime(r.lastCheckOutAt);
 
-      if (r.firstCheckInAt && !r.lastCheckOutAt && r.date < todayStr) {
+      if (r.firstCheckInAt && !r.lastCheckOutAt && recDate < todayStr) {
         missedPunchCount++;
       }
 
@@ -3474,7 +3475,7 @@ async function getMonthlyPunchingReport(req, res) {
       return `${String(h12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${ampm}`;
     };
 
-    const prevWorked = prevRecords.reduce((s, r) => s + Number(r.workMinutes || 0), 0);
+    const prevWorked = prevRecords.reduce((s, r) => s + Number(r.totalMinutes || 0), 0);
     const momChangePct = prevWorked > 0 ? Math.round(((workedMinutes - prevWorked) / prevWorked) * 100) : 0;
 
     let streakHistory = [];
