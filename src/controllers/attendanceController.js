@@ -3318,7 +3318,7 @@ async function getMonthlyPunchingReport(req, res) {
     const prevStart = `${prevMonthStr}-01`;
     const prevEnd = `${prevMonthStr}-${String(prevLastDay).padStart(2, "0")}`;
 
-    const [records, prevRecords, holidayData] = await Promise.all([
+    const [records, prevRecords, holidayRows] = await Promise.all([
       AttendanceRecord.findAll({
         where: { userId: scope.userId, date: { [Op.between]: [startDate, endDate] } },
         order: [["date", "ASC"]],
@@ -3328,8 +3328,17 @@ async function getMonthlyPunchingReport(req, res) {
         where: { userId: scope.userId, date: { [Op.between]: [prevStart, prevEnd] } },
         raw: true,
       }),
-      loadMonthHolidays(year, month),
+      AttendanceHoliday.findAll({
+        where: { holidayDate: { [Op.between]: [startDate, endDate] } },
+        raw: true,
+      }).catch(() => []),
     ]);
+
+    const holidayData = {
+      requiredHolidaySet: new Set(
+        (holidayRows || []).filter((h) => !h.isOptional).map((h) => String(h.holidayDate))
+      ),
+    };
 
     const todayStr = new Date().toISOString().slice(0, 10);
     let totalWorkingDays = 0;
