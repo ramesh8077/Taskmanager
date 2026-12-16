@@ -290,4 +290,15 @@ router.post(
   attendanceController.runAutomatedAlerts
 );
 
+router.get(
+  "/reportable-users",
+  requirePermission("attendance:view:own"),
+  attendanceController.getReportableUsers
+);
+router.get(
+  "/monthly-punching-report",
+  requirePermission("attendance:view:own"),
+  attendanceController.getMonthlyPunchingReport
+);
+
 module.exports = router;

@@ -5,6 +5,7 @@ import toast from "react-hot-toast";
 import API from "@/lib/axios";
 import { useAuth } from "@/context/AuthContext";
 import { can } from "@/lib/rbac";
+import MonthlyPunchingReport from "./MonthlyPunchingReport";
 
 type TabKey = "overview" | "calendar" | "records" | "requests" | "leave";
 type AttendanceStatus = "PRESENT" | "ABSENT" | "HALF_DAY" | "LEAVE" | "LATE";
@@ -1308,40 +1309,7 @@ export default function AttendanceWorkspace() {
                       </label>
                     </div>
 
-                    <div className="rounded-xl border t-border-subtle t-bg-card p-4 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <h2 className="text-sm font-semibold t-text-primary">Month Breakdown</h2>
-                        <span className="text-[11px] t-text-muted">{stats.totalWorkingDays} work days · {stats.holidaysCount} holidays</span>
-                      </div>
-                      <div className="space-y-2 pt-1">
-                        {(
-                          [
-                            ["PRESENT", "On-Time", "bg-emerald-500"],
-                            ["COVER", "Cover", "bg-teal-500"],
-                            ["PARTIAL_COVER", "Partial Cover", "bg-orange-500"],
-                            ["LATE", "Late", "bg-amber-500"],
-                            ["HALF_DAY", "Half Day", "bg-sky-500"],
-                            ["LEAVE", "Leave", "bg-violet-500"],
-                            ["ABSENT", "Absent", "bg-red-500"],
-                          ] as [string, string, string][]
-                        ).map(([key, label, barColor]) => {
-                          const count = stats.monthlyDistribution[key] || 0;
-                          const total = Math.max(1, Object.values(stats.monthlyDistribution).reduce((a, b) => a + b, 0));
-                          const pct = Math.round((count / total) * 100);
-                          return (
-                            <div key={key} className="space-y-0.5">
-                              <div className="flex justify-between text-[11px]">
-                                <span className="t-text-secondary">{label}</span>
-                                <span className="t-text-muted">{count}d ({pct}%)</span>
-                              </div>
-                              <div className="h-1.5 w-full rounded-full bg-slate-500/15 overflow-hidden">
-                                <div className={`h-full ${barColor}`} style={{ width: `${pct}%` }} />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
+                    <MonthlyPunchingReport initialMonth={selectedMonth} />
                   </div>
                 </>
               )}

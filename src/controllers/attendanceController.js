@@ -3275,6 +3275,313 @@ async function getDashboardToday(req, res) {
   }
 }
 
+const AttendanceStreakHistory = require("../models/attendanceStreakHistory.model");
+
+async function getReportableUsers(req, res) {
+  try {
+    const actor = req.user;
+    const ids = await visibleUserIds(User, actor, { includeSelf: true });
+    const users = await User.findAll({
+      where: { id: { [Op.in]: ids } },
+      attributes: ["id", "name", "role", "department"],
+      order: [["name", "ASC"]],
+      raw: true,
+    });
+    return res.json({ users });
+  } catch (err) {
+    console.error("getReportableUsers error:", err);
+    return res.status(500).json({ message: "Failed to load reportable users" });
+  }
+}
+
+async function getMonthlyPunchingReport(req, res) {
+  try {
+    const actor = req.user;
+    const scope = await resolveScopedTargetUser(actor, req.query.userId);
+    if (!scope.allowed) {
+      return res.status(403).json({ message: "You do not have permission to view this user's report" });
+    }
+
+    const monthStr = String(req.query.month || new Date().toISOString().slice(0, 7));
+    const [year, month] = monthStr.split("-").map(Number);
+    if (!year || !month || month < 1 || month > 12) {
+      return res.status(400).json({ message: "Invalid month format. Expected YYYY-MM" });
+    }
+
+    const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
+    const lastDay = new Date(year, month, 0).getDate();
+    const endDate = `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+
+    const prevDate = new Date(year, month - 2, 1);
+    const prevMonthStr = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, "0")}`;
+    const prevLastDay = new Date(prevDate.getFullYear(), prevDate.getMonth() + 1, 0).getDate();
+    const prevStart = `${prevMonthStr}-01`;
+    const prevEnd = `${prevMonthStr}-${String(prevLastDay).padStart(2, "0")}`;
+
+    const [records, prevRecords, holidayData] = await Promise.all([
+      AttendanceRecord.findAll({
+        where: { userId: scope.userId, date: { [Op.between]: [startDate, endDate] } },
+        order: [["date", "ASC"]],
+        raw: true,
+      }),
+      AttendanceRecord.findAll({
+        where: { userId: scope.userId, date: { [Op.between]: [prevStart, prevEnd] } },
+        raw: true,
+      }),
+      loadMonthHolidays(year, month),
+    ]);
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    let totalWorkingDays = 0;
+    let elapsedWorkingDays = 0;
+    for (let d = 1; d <= lastDay; d++) {
+      const ds = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      const dow = new Date(year, month - 1, d).getDay();
+      if (dow !== 0 && dow !== 6 && !holidayData.requiredHolidaySet.has(ds)) {
+        totalWorkingDays++;
+        if (ds <= todayStr) elapsedWorkingDays++;
+      }
+    }
+
+    const fmtTime = (dt) => {
+      if (!dt) return "--:--";
+      const d = new Date(dt);
+      return d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true });
+    };
+    const fmtDur = (mins) => {
+      const m = Math.max(0, Math.round(mins));
+      return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+    };
+
+    const SHIFT_START_MIN = 9 * 60 + 30;
+    const GRACE_MIN = 15;
+    const SHIFT_TARGET_MIN = 8 * 60;
+
+    let workedMinutes = 0;
+    let totalLateMinutes = 0;
+    let totalExtraMinutes = 0;
+    let missedPunchCount = 0;
+    let graceUsed = 0;
+    const inMinutesList = [];
+    const outMinutesList = [];
+    const weeklyMinutes = [0, 0, 0, 0];
+
+    const onTimeLogs = [];
+    const lateLogs = [];
+    const overtimeLogs = [];
+    const leaveLogs = [];
+    const halfDayLogs = [];
+    const absentLogs = [];
+
+    let onTimeDays = 0;
+    let lateDays = 0;
+    let leaveDays = 0;
+    let halfDayDays = 0;
+    let absentDays = 0;
+    let currentStreak = 0;
+    let bestStreak = 0;
+
+    for (const r of records) {
+      const wm = Number(r.workMinutes || 0);
+      workedMinutes += wm;
+      const dayNum = Number(String(r.date).split("-")[2] || 1);
+      const weekIdx = Math.min(3, Math.floor((dayNum - 1) / 7));
+      weeklyMinutes[weekIdx] += wm;
+
+      const labelDate = new Date(r.date + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "2-digit" });
+      const inStr = fmtTime(r.firstCheckInAt);
+      const outStr = fmtTime(r.lastCheckOutAt);
+
+      if (r.firstCheckInAt && !r.lastCheckOutAt && r.date < todayStr) {
+        missedPunchCount++;
+      }
+
+      if (r.firstCheckInAt) {
+        const ci = new Date(r.firstCheckInAt);
+        const ciMin = ci.getHours() * 60 + ci.getMinutes();
+        inMinutesList.push(ciMin);
+        if (ciMin > SHIFT_START_MIN && ciMin <= SHIFT_START_MIN + GRACE_MIN) {
+          graceUsed++;
+        }
+        if (ciMin > SHIFT_START_MIN + GRACE_MIN) {
+          totalLateMinutes += ciMin - SHIFT_START_MIN;
+        }
+      }
+      if (r.lastCheckOutAt) {
+        const co = new Date(r.lastCheckOutAt);
+        outMinutesList.push(co.getHours() * 60 + co.getMinutes());
+      }
+
+      if (wm > SHIFT_TARGET_MIN) {
+        const ot = wm - SHIFT_TARGET_MIN;
+        totalExtraMinutes += ot;
+        overtimeLogs.push({ date: labelDate, in: inStr, out: outStr, val: `+${fmtDur(ot)}` });
+      }
+
+      const st = String(r.status || "").toUpperCase();
+      if (st === "LEAVE") {
+        leaveDays++;
+        leaveLogs.push({ date: labelDate, in: "Approved", out: "Leave", val: "1d" });
+        currentStreak = 0;
+      } else if (st === "HALF_DAY" || st === "WFH") {
+        halfDayDays++;
+        halfDayLogs.push({ date: labelDate, in: inStr, out: outStr, val: fmtDur(wm) });
+        currentStreak++;
+        bestStreak = Math.max(bestStreak, currentStreak);
+      } else if (st === "ABSENT") {
+        absentDays++;
+        absentLogs.push({ date: labelDate, in: "--:--", out: "--:--", val: "Absent" });
+        currentStreak = 0;
+      } else if (st === "LATE") {
+        lateDays++;
+        lateLogs.push({ date: labelDate, in: inStr, out: outStr, val: fmtDur(wm) });
+        currentStreak = 0;
+      } else if (st === "PRESENT" || st === "COVER" || st === "PARTIAL_COVER") {
+        onTimeDays++;
+        onTimeLogs.push({ date: labelDate, in: inStr, out: outStr, val: fmtDur(wm) });
+        currentStreak++;
+        bestStreak = Math.max(bestStreak, currentStreak);
+      }
+    }
+
+    const coveredLateMinutes = Math.min(totalLateMinutes, totalExtraMinutes);
+    const netExtraMinutes = Math.max(0, totalExtraMinutes - totalLateMinutes);
+    const netLateMinutes = Math.max(0, totalLateMinutes - totalExtraMinutes);
+
+    // Extra time auto-covers late days into Covered (Present)
+    const coveredDays = totalExtraMinutes >= totalLateMinutes ? lateDays : Math.min(lateDays, Math.floor(coveredLateMinutes / 30));
+    const uncoveredLateDays = Math.max(0, lateDays - coveredDays);
+
+    const presentDays = onTimeDays + coveredDays + halfDayDays;
+    const avgShiftMinutes = presentDays > 0 ? Math.round(workedMinutes / presentDays) : 0;
+
+    const avgMinToTime = (arr) => {
+      if (!arr.length) return "--:--";
+      const avg = Math.round(arr.reduce((a, b) => a + b, 0) / arr.length);
+      const h = Math.floor(avg / 60);
+      const m = avg % 60;
+      const ampm = h >= 12 ? "PM" : "AM";
+      const h12 = h % 12 === 0 ? 12 : h % 12;
+      return `${String(h12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${ampm}`;
+    };
+
+    const prevWorked = prevRecords.reduce((s, r) => s + Number(r.workMinutes || 0), 0);
+    const momChangePct = prevWorked > 0 ? Math.round(((workedMinutes - prevWorked) / prevWorked) * 100) : 0;
+
+    let streakHistory = [];
+    try {
+      await AttendanceStreakHistory.upsert({
+        userId: scope.userId,
+        month: monthStr,
+        currentStreak,
+        bestStreak,
+      });
+      streakHistory = await AttendanceStreakHistory.findAll({
+        where: { userId: scope.userId },
+        attributes: ["month", "currentStreak", "bestStreak"],
+        order: [["month", "DESC"]],
+        limit: 4,
+        raw: true,
+      });
+    } catch (_err) {
+      streakHistory = [{ month: monthStr, currentStreak, bestStreak }];
+    }
+
+    const totalPctDenom = Math.max(1, onTimeDays + coveredDays + uncoveredLateDays + leaveDays + halfDayDays + absentDays);
+
+    return res.json({
+      month: monthStr,
+      totalWorkingDays,
+      elapsedWorkingDays,
+      holidaysCount: holidayData.requiredHolidaySet.size,
+      workedMinutes,
+      workedDisplay: fmtDur(workedMinutes),
+      avgInTime: avgMinToTime(inMinutesList),
+      avgOutTime: avgMinToTime(outMinutesList),
+      avgShiftDisplay: fmtDur(avgShiftMinutes),
+      shiftTiming: "09:30 – 05:30",
+      lateMinutes: totalLateMinutes,
+      coveredLateMinutes,
+      netLateMinutes,
+      netExtraMinutes,
+      currentStreak,
+      bestStreak,
+      streakHistory,
+      graceUsed,
+      graceLimit: 3,
+      missedPunchCount,
+      momChangePct,
+      weeklyHours: weeklyMinutes.map((m, i) => ({ week: `W${i + 1}`, hours: Number((m / 60).toFixed(1)) })),
+      overtimeLogs,
+      breakdown: [
+        {
+          id: "ontime",
+          label: "On-Time",
+          sub: `${onTimeDays} days`,
+          days: onTimeDays,
+          display: fmtDur(onTimeDays * SHIFT_TARGET_MIN),
+          pct: Math.round((onTimeDays / totalPctDenom) * 100),
+          colorVar: "--success",
+          logs: onTimeLogs,
+        },
+        {
+          id: "covered",
+          label: "Late (Covered by Extra)",
+          sub: `${coveredDays}d · ${fmtDur(totalLateMinutes)} − ${fmtDur(coveredLateMinutes)} = ${fmtDur(netLateMinutes)}`,
+          days: coveredDays,
+          display: fmtDur(coveredDays * SHIFT_TARGET_MIN),
+          pct: Math.round((coveredDays / totalPctDenom) * 100),
+          colorVar: "--chart-1",
+          logs: lateLogs,
+        },
+        {
+          id: "extra",
+          label: "Extra Time",
+          sub: "Remaining after late cover",
+          days: overtimeLogs.length,
+          display: `+${fmtDur(netExtraMinutes)}`,
+          pct: workedMinutes > 0 ? Math.round((netExtraMinutes / workedMinutes) * 100) : 0,
+          colorVar: "--chart-2",
+          logs: overtimeLogs,
+        },
+        {
+          id: "leave",
+          label: "Leave",
+          sub: `${leaveDays} day${leaveDays === 1 ? "" : "s"}`,
+          days: leaveDays,
+          display: fmtDur(leaveDays * SHIFT_TARGET_MIN),
+          pct: Math.round((leaveDays / totalPctDenom) * 100),
+          colorVar: "--warning",
+          logs: leaveLogs,
+        },
+        {
+          id: "halfday",
+          label: "Half-Day / WFH",
+          sub: `${halfDayDays} day${halfDayDays === 1 ? "" : "s"}`,
+          days: halfDayDays,
+          display: fmtDur(halfDayDays * (SHIFT_TARGET_MIN / 2)),
+          pct: Math.round((halfDayDays / totalPctDenom) * 100),
+          colorVar: "--chart-4",
+          logs: halfDayLogs,
+        },
+        {
+          id: "absent",
+          label: "Absent",
+          sub: `${absentDays} day${absentDays === 1 ? "" : "s"}`,
+          days: absentDays,
+          display: fmtDur(absentDays * SHIFT_TARGET_MIN),
+          pct: Math.round((absentDays / totalPctDenom) * 100),
+          colorVar: "--error",
+          logs: absentLogs,
+        },
+      ],
+    });
+  } catch (err) {
+    console.error("getMonthlyPunchingReport error:", err);
+    return res.status(500).json({ message: "Failed to load monthly punching report" });
+  }
+}
+
 module.exports = {
   getToday,
   checkIn,
@@ -3318,4 +3625,6 @@ module.exports = {
   listNotificationLogs,
   runAutomatedAlerts,
   emitMissedCheckoutReminders,
+  getReportableUsers,
+  getMonthlyPunchingReport,
 };
