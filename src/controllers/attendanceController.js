@@ -3275,7 +3275,7 @@ async function getDashboardToday(req, res) {
   }
 }
 
-const AttendanceStreakHistory = require("../models/attendanceStreakHistory.model");
+const AttendanceStreakHistory = require("../models/attendanceStreakHistory.model")(require("../models").sequelize);
 
 async function getReportableUsers(req, res) {
   try {
