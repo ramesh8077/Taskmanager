@@ -30,6 +30,7 @@ interface BreakdownItem {
 
 interface MonthlyReportData {
   month: string;
+  monthTotalDays?: number;
   totalWorkingDays: number;
   elapsedWorkingDays: number;
   holidaysCount: number;

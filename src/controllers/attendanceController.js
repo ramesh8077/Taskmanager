@@ -3343,12 +3343,22 @@ async function getMonthlyPunchingReport(req, res) {
     const todayStr = new Date().toISOString().slice(0, 10);
     let totalWorkingDays = 0;
     let elapsedWorkingDays = 0;
+    let missingDays = 0;
+    const missingLogs = [];
+    const recordDateSet = new Set(records.map((r) => String(r.attendanceDate || "")));
     for (let d = 1; d <= lastDay; d++) {
       const ds = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       const dow = new Date(year, month - 1, d).getDay();
       if (dow !== 0 && dow !== 6 && !holidayData.requiredHolidaySet.has(ds)) {
         totalWorkingDays++;
-        if (ds <= todayStr) elapsedWorkingDays++;
+        if (ds <= todayStr) {
+          elapsedWorkingDays++;
+          if (!recordDateSet.has(ds) && ds < todayStr) {
+            missingDays++;
+            const lbl = new Date(ds + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "2-digit" });
+            missingLogs.push({ date: lbl, in: "--:--", out: "--:--", val: "Absent" });
+          }
+        }
       }
     }
 
@@ -3396,13 +3406,12 @@ async function getMonthlyPunchingReport(req, res) {
     const overtimeLogs = [];
     const leaveLogs = [];
     const halfDayLogs = [];
-    const absentLogs = [];
-
     let onTimeDays = 0;
     let lateDays = 0;
     let leaveDays = 0;
     let halfDayDays = 0;
-    let absentDays = 0;
+    let absentDays = missingDays;
+    const absentLogs = [...missingLogs];
     let currentStreak = 0;
     let bestStreak = 0;
 
@@ -3517,6 +3526,7 @@ async function getMonthlyPunchingReport(req, res) {
 
     return res.json({
       month: monthStr,
+      monthTotalDays: lastDay,
       totalWorkingDays,
       elapsedWorkingDays,
       holidaysCount: holidayData.requiredHolidaySet.size,
