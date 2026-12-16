@@ -1309,8 +1309,9 @@ export default function AttendanceWorkspace() {
                       </label>
                     </div>
 
-                    <MonthlyPunchingReport initialMonth={selectedMonth} />
                   </div>
+
+                  <MonthlyPunchingReport initialMonth={selectedMonth} />
                 </>
               )}
             </div>

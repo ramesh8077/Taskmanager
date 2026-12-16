@@ -3352,10 +3352,26 @@ async function getMonthlyPunchingReport(req, res) {
       }
     }
 
+    const TZ = "Asia/Kolkata";
+    const getIstParts = (dt) => {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: TZ,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).formatToParts(new Date(dt));
+      const h = Number(parts.find((p) => p.type === "hour")?.value || 0);
+      const m = Number(parts.find((p) => p.type === "minute")?.value || 0);
+      return { h, m, totalMin: h * 60 + m };
+    };
     const fmtTime = (dt) => {
       if (!dt) return "--:--";
-      const d = new Date(dt);
-      return d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true });
+      return new Date(dt).toLocaleTimeString("en-US", {
+        timeZone: TZ,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      });
     };
     const fmtDur = (mins) => {
       const m = Math.max(0, Math.round(mins));
@@ -3407,8 +3423,7 @@ async function getMonthlyPunchingReport(req, res) {
       }
 
       if (r.firstCheckInAt) {
-        const ci = new Date(r.firstCheckInAt);
-        const ciMin = ci.getHours() * 60 + ci.getMinutes();
+        const ciMin = getIstParts(r.firstCheckInAt).totalMin;
         inMinutesList.push(ciMin);
         if (ciMin > SHIFT_START_MIN && ciMin <= SHIFT_START_MIN + GRACE_MIN) {
           graceUsed++;
@@ -3418,8 +3433,8 @@ async function getMonthlyPunchingReport(req, res) {
         }
       }
       if (r.lastCheckOutAt) {
-        const co = new Date(r.lastCheckOutAt);
-        outMinutesList.push(co.getHours() * 60 + co.getMinutes());
+        const coMin = getIstParts(r.lastCheckOutAt).totalMin;
+        outMinutesList.push(coMin);
       }
 
       if (wm > SHIFT_TARGET_MIN) {
