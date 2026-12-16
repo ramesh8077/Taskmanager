@@ -3477,8 +3477,9 @@ async function getMonthlyPunchingReport(req, res) {
     const coveredDays = totalExtraMinutes >= totalLateMinutes ? lateDays : Math.min(lateDays, Math.floor(coveredLateMinutes / 30));
     const uncoveredLateDays = Math.max(0, lateDays - coveredDays);
 
-    const presentDays = onTimeDays + coveredDays + halfDayDays;
-    const avgShiftMinutes = presentDays > 0 ? Math.round(workedMinutes / presentDays) : 0;
+    const closedDays = records.filter((r) => Boolean(r.lastCheckOutAt) && Number(r.totalMinutes || 0) > 0);
+    const closedWorkedMinutes = closedDays.reduce((s, r) => s + Number(r.totalMinutes || 0), 0);
+    const avgShiftMinutes = closedDays.length > 0 ? Math.round(closedWorkedMinutes / closedDays.length) : 0;
 
     const avgMinToTime = (arr) => {
       if (!arr.length) return "--:--";

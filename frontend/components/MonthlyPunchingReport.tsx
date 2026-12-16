@@ -52,12 +52,12 @@ interface MonthlyReportData {
 }
 
 const COLOR_MAP: Record<string, string> = {
-  "--success": "#10b981",
-  "--chart-1": "#3b82f6",
-  "--chart-2": "#06b6d4",
-  "--warning": "#f59e0b",
-  "--chart-4": "#38bdf8",
-  "--error": "#ef4444",
+  "--success": "#059669",
+  "--chart-1": "#0d9488",
+  "--chart-2": "#2563eb",
+  "--warning": "#7c3aed",
+  "--chart-4": "#0284c7",
+  "--error": "#dc2626",
 };
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
@@ -190,11 +190,11 @@ export default function MonthlyPunchingReport({ initialMonth }: { initialMonth?:
               <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-emerald-500/15 text-emerald-500 tabular-nums">
                 {report.momChangePct >= 0 ? `↑ +${report.momChangePct}%` : `↓ ${report.momChangePct}%`} vs prev
               </span>
-              <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-sky-500/15 text-sky-400 tabular-nums">
+              <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-sky-500/10 text-sky-600 tabular-nums">
                 {report.currentStreak}d Streak · Best: {report.bestStreak}d
               </span>
               {report.missedPunchCount > 0 && (
-                <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-red-500/15 text-red-400 tabular-nums">
+                <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-red-500/10 text-red-600 tabular-nums">
                   {report.missedPunchCount} Missed Punch
                 </span>
               )}
@@ -231,7 +231,7 @@ export default function MonthlyPunchingReport({ initialMonth }: { initialMonth?:
             type="button"
             onClick={handleExportCsv}
             disabled={!report}
-            className="text-xs px-2.5 py-1 rounded bg-sky-600 text-white font-medium hover:bg-sky-500 disabled:opacity-50"
+            className="text-xs px-2.5 py-1 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-500 disabled:opacity-50"
           >
             Export
           </button>
