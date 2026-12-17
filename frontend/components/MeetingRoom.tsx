@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { LiveKitRoom, RoomAudioRenderer, VideoConference, useParticipants, useRoomContext } from "@livekit/components-react";
@@ -236,13 +236,19 @@ function MeetingCallTools({ meeting, onMeetingUpdated, onRecordingReady, minimiz
   }
 
   useEffect(() => {
+    const resolveName = (identity: string, fallbackName?: string) => {
+      if (fallbackName && fallbackName !== identity) return fallbackName;
+      const invited = meeting.participants.find((p) => String(p.userId) === identity);
+      return invited?.user?.name || fallbackName || identity;
+    };
+
     const onData = (payload: Uint8Array, participant?: { identity: string; name?: string }, _kind?: unknown, topic?: string) => {
       if (topic !== MEETING_UI_TOPIC) return;
       try {
         const message = JSON.parse(new TextDecoder().decode(payload)) as { type?: string; raised?: boolean; emoji?: string; enabled?: boolean };
         const identity = participant?.identity;
         if (!identity) return;
-        const name = participant?.name || identity;
+        const name = resolveName(identity, participant?.name);
         if (message.type === "hand") {
           setRaisedHands((current) => {
             const next = { ...current };
@@ -250,6 +256,9 @@ function MeetingCallTools({ meeting, onMeetingUpdated, onRecordingReady, minimiz
             else delete next[identity];
             return next;
           });
+          if (message.raised && identity !== room.localParticipant.identity) {
+            toast(`✋ ${name} raised their hand`);
+          }
         }
         if (message.type === "reaction" && REACTIONS.includes(message.emoji || "")) {
           const id = `${identity}-${Date.now()}-${Math.random()}`;
@@ -261,9 +270,37 @@ function MeetingCallTools({ meeting, onMeetingUpdated, onRecordingReady, minimiz
         // Ignore unrelated or malformed room data packets.
       }
     };
+
+    const onParticipantDisconnected = (participant: { identity: string }) => {
+      setRaisedHands((current) => {
+        if (!current[participant.identity]) return current;
+        const next = { ...current };
+        delete next[participant.identity];
+        return next;
+      });
+    };
+
     room.on(RoomEvent.DataReceived, onData);
-    return () => { room.off(RoomEvent.DataReceived, onData); };
-  }, [room]);
+    room.on(RoomEvent.ParticipantDisconnected, onParticipantDisconnected);
+    return () => {
+      room.off(RoomEvent.DataReceived, onData);
+      room.off(RoomEvent.ParticipantDisconnected, onParticipantDisconnected);
+    };
+  }, [meeting.participants, room]);
+
+  useEffect(() => {
+    if (!handRaised) return;
+    const onParticipantConnected = () => {
+      void room.localParticipant.publishData(
+        new TextEncoder().encode(JSON.stringify({ type: "hand", raised: true })),
+        { reliable: true, topic: MEETING_UI_TOPIC },
+      ).catch(() => {});
+    };
+    room.on(RoomEvent.ParticipantConnected, onParticipantConnected);
+    return () => {
+      room.off(RoomEvent.ParticipantConnected, onParticipantConnected);
+    };
+  }, [handRaised, room]);
 
   async function publish(message: Record<string, unknown>) {
     try {
@@ -326,6 +363,16 @@ function MeetingCallTools({ meeting, onMeetingUpdated, onRecordingReady, minimiz
           ))}
         </div>
       </div>
+
+      {Object.keys(raisedHands).length > 0 && (
+        <div className={styles.raisedHandsBanner} aria-live="polite" aria-label="Raised hands">
+          {Object.entries(raisedHands).map(([identity, name]) => (
+            <span key={identity} className={styles.raisedHandPill}>
+              <span aria-hidden="true">✋</span> {identity === room.localParticipant.identity ? `${name} (You)` : name}
+            </span>
+          ))}
+        </div>
+      )}
 
       {panel && (
         <aside className={styles.meetingSidePanel} aria-label={panel === "people" ? "Meeting participants" : panel === "notes" ? "Meeting notes" : "Meeting details"}>
@@ -435,10 +482,12 @@ export interface ActiveMeetingState {
 export default function MeetingRoom({
   meetingId,
   minimized = false,
+  onMiniDragStart,
   onCallStateChange,
 }: {
   meetingId: string;
   minimized?: boolean;
+  onMiniDragStart?: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onCallStateChange?: (state: ActiveMeetingState) => void;
 }) {
   const router = useRouter();
@@ -632,7 +681,7 @@ export default function MeetingRoom({
     <ProtectedRoute>
       <section className={minimized ? styles.roomPageMinimized : styles.roomPage}>
         {minimized ? (
-          <div className={styles.miniCallHeader}>
+          <div className={styles.miniCallHeader} onPointerDown={onMiniDragStart} title="Drag to move meeting window">
             <div className={styles.miniCallTitle}>
               <span className={styles.miniLiveDot} aria-hidden="true" />
               <span>{meeting?.title || "Meeting in progress"}</span>
