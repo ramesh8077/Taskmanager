@@ -1,5 +1,78 @@
 const nodemailer = require("nodemailer");
+const { Op } = require("sequelize");
 const db = require("../models");
+
+function loadSmtpAccountsMap() {
+  const raw = String(process.env.SMTP_ACCOUNTS_JSON || process.env.WORK_REPORT_SMTP_ACCOUNTS || "").trim();
+  const accounts = new Map();
+  if (!raw) return accounts;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [email, pass] of Object.entries(parsed)) {
+        const normalizedEmail = String(email || "").trim().toLowerCase();
+        const normalizedPass = String(pass || "").trim();
+        if (normalizedEmail && normalizedPass) {
+          accounts.set(normalizedEmail, normalizedPass);
+        }
+      }
+    }
+  } catch (err) {
+    console.error("Invalid SMTP_ACCOUNTS_JSON:", err.message);
+  }
+  return accounts;
+}
+
+function isEmailTransportConfigured() {
+  const user = String(process.env.SMTP_USER || "").trim();
+  const pass = String(process.env.SMTP_PASS || "").trim();
+  return Boolean(
+    String(process.env.EMAIL_WEBHOOK_URL || "").trim() ||
+    String(process.env.RESEND_API_KEY || "").trim() ||
+    (user && pass) ||
+    loadSmtpAccountsMap().size > 0
+  );
+}
+
+function mailboxOf(value) {
+  const text = String(value || "").trim();
+  const match = text.match(/<([^>]+)>/);
+  return (match ? match[1] : text).trim().toLowerCase();
+}
+
+function resolveSmtpCredentials(requestedFrom = null) {
+  const requestedMailbox = mailboxOf(requestedFrom);
+  if (requestedMailbox) {
+    const accounts = loadSmtpAccountsMap();
+    if (accounts.has(requestedMailbox)) {
+      return { user: requestedMailbox, pass: accounts.get(requestedMailbox) };
+    }
+  }
+  return {
+    user: String(process.env.SMTP_USER || "").trim(),
+    pass: String(process.env.SMTP_PASS || "").trim(),
+  };
+}
+
+function resolveFromAddress(requestedFrom, activeSmtpUser = null) {
+  const smtpUser = String(activeSmtpUser || process.env.SMTP_USER || "").trim();
+  const configuredFrom = String(process.env.EMAIL_FROM || "").trim();
+  const fallback = configuredFrom || (smtpUser ? `TaskManager <${smtpUser}>` : "");
+  const requested = String(requestedFrom || "").trim();
+  if (!requested) return fallback;
+
+  const requestedMailbox = mailboxOf(requested);
+  const allowed = new Set([mailboxOf(smtpUser), mailboxOf(configuredFrom)].filter(Boolean));
+  if (!requestedMailbox || !allowed.size || allowed.has(requestedMailbox)) return requested;
+
+  const sender = smtpUser || mailboxOf(configuredFrom);
+  const display = requested.replace(/<[^>]*>/g, "").replace(/["<>]/g, "").trim() || "TaskManager";
+  return `"${display}" <${sender}>`;
+}
+
+function blockingEmailStatuses() {
+  return isEmailTransportConfigured() ? ["SENT"] : ["SENT", "SIMULATED"];
+}
 
 function normalizeSmtpPass(raw) {
   const value = String(raw || "").trim();
@@ -10,9 +83,9 @@ function normalizeSmtpPass(raw) {
   return value;
 }
 
-function createSmtpTransporter() {
-  const user = String(process.env.SMTP_USER || "").trim();
-  const pass = normalizeSmtpPass(process.env.SMTP_PASS);
+function createSmtpTransporter(credentials = null) {
+  const user = String(credentials?.user ?? process.env.SMTP_USER ?? "").trim();
+  const pass = normalizeSmtpPass(credentials?.pass ?? process.env.SMTP_PASS);
   if (!user || !pass) return null;
 
   const host = String(process.env.SMTP_HOST || "smtp.gmail.com").trim();
@@ -71,7 +144,9 @@ async function logDelivery({
 async function sendEmailChannel({ to, subject, text, html, from = null, replyTo = null }) {
   if (!to) return { status: "SKIPPED", error: "Missing recipient email." };
 
-  const fromAddress = from || process.env.EMAIL_FROM || `TaskManager <${process.env.SMTP_USER}>`;
+  const smtpCreds = resolveSmtpCredentials(from);
+  const fromAddress = resolveFromAddress(from, smtpCreds.user);
+  const errors = [];
 
   const webhookUrl = process.env.EMAIL_WEBHOOK_URL;
   if (webhookUrl) {
@@ -86,12 +161,10 @@ async function sendEmailChannel({ to, subject, text, html, from = null, replyTo 
         },
         body: JSON.stringify({ to, subject, text, html, from: fromAddress, ...(replyTo ? { replyTo } : {}) }),
       });
-      if (!resp.ok) {
-        return { status: "FAILED", error: `Email webhook returned HTTP ${resp.status}` };
-      }
-      return { status: "SENT" };
+      if (resp.ok) return { status: "SENT" };
+      errors.push(`Email webhook returned HTTP ${resp.status}`);
     } catch (error) {
-      return { status: "FAILED", error: error.message };
+      errors.push(error.message);
     }
   }
 
@@ -105,7 +178,7 @@ async function sendEmailChannel({ to, subject, text, html, from = null, replyTo 
           Authorization: `Bearer ${resendKey}`,
         },
         body: JSON.stringify({
-          from: from || process.env.EMAIL_FROM || "TaskManager HR <noreply@taskmanager.local>",
+          from: fromAddress || "TaskManager HR <noreply@taskmanager.local>",
           to: [to],
           subject,
           text,
@@ -113,17 +186,15 @@ async function sendEmailChannel({ to, subject, text, html, from = null, replyTo 
           ...(html ? { html } : {}),
         }),
       });
-      if (!resp.ok) {
-        const body = await resp.text();
-        return { status: "FAILED", error: `Resend HTTP ${resp.status}: ${body.slice(0, 180)}` };
-      }
-      return { status: "SENT" };
+      if (resp.ok) return { status: "SENT" };
+      const body = await resp.text();
+      errors.push(`Resend HTTP ${resp.status}: ${body.slice(0, 180)}`);
     } catch (error) {
-      return { status: "FAILED", error: error.message };
+      errors.push(error.message);
     }
   }
 
-  const transporter = createSmtpTransporter();
+  const transporter = createSmtpTransporter(smtpCreds);
   if (transporter) {
     try {
       await transporter.sendMail({
@@ -136,8 +207,12 @@ async function sendEmailChannel({ to, subject, text, html, from = null, replyTo 
       });
       return { status: "SENT" };
     } catch (error) {
-      return { status: "FAILED", error: error.message };
+      errors.push(error.message);
     }
+  }
+
+  if (errors.length) {
+    return { status: "FAILED", error: errors.join(" | ").slice(0, 500) };
   }
 
   return {
@@ -315,7 +390,11 @@ async function dispatchMultiChannelAlert({
     let alreadyLogged = false;
     if (dedupeKey && db.NotificationLog) {
       const existing = await db.NotificationLog.findOne({
-        where: { channel: "EMAIL", dedupeKey },
+        where: {
+          channel: "EMAIL",
+          dedupeKey,
+          status: { [Op.in]: blockingEmailStatuses() },
+        },
         attributes: ["id"],
         transaction,
       });
@@ -392,4 +471,8 @@ module.exports = {
   sendEmailChannel,
   sendWhatsappChannel,
   dispatchMultiChannelAlert,
+  isEmailTransportConfigured,
+  blockingEmailStatuses,
+  resolveFromAddress,
+  resolveSmtpCredentials,
 };

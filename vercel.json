@@ -37,11 +37,11 @@
   "crons": [
     {
       "path": "/api/cron/work-reports?slot=morning",
-      "schedule": "15 4 * * *"
+      "schedule": "15 5 * * *"
     },
     {
       "path": "/api/cron/work-reports?slot=eod",
-      "schedule": "15 12 * * *"
+      "schedule": "45 12 * * *"
     }
   ]
 }

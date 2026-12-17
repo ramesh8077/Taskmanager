@@ -9,15 +9,17 @@ import MeetingRoom, { type ActiveMeetingState } from "@/components/MeetingRoom";
 import { useTheme } from "@/context/ThemeContext";
 import { usePathname, useRouter } from "next/navigation";
 
-const OFFSCREEN_MEETING_STYLE: CSSProperties = {
+const MINI_MEETING_STYLE: CSSProperties = {
   position: "fixed",
-  left: "-10000px",
-  top: 0,
-  width: "1280px",
-  height: "720px",
-  opacity: 0,
-  pointerEvents: "none",
+  right: 20,
+  bottom: 84,
+  width: "min(360px, calc(100vw - 24px))",
+  zIndex: 950,
+  borderRadius: "14px",
   overflow: "hidden",
+  background: "#0b1020",
+  border: "1px solid rgba(255, 255, 255, 0.16)",
+  boxShadow: "0 18px 48px rgba(0, 0, 0, 0.38)",
 };
 
 export default function DashboardShell({ children }: { children: ReactNode }) {
@@ -47,7 +49,6 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
   const persistentMeetingIds = Array.from(
     new Set([activeCall?.meetingId, routeMeetingId].filter((id): id is string => Boolean(id)))
   );
-  const showFloatingCallPill = Boolean(activeCall && routeMeetingId !== activeCall.meetingId);
 
   return (
     <div className={`dashboard-shell${isChatView ? " is-chat-view" : ""}`}>
@@ -96,37 +97,16 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
             return (
               <div
                 key={meetingId}
-                aria-hidden={!isVisible}
-                inert={!isVisible}
-                style={isVisible ? { width: "100%" } : OFFSCREEN_MEETING_STYLE}
+                style={isVisible ? { width: "100%" } : MINI_MEETING_STYLE}
               >
-                <MeetingRoom meetingId={meetingId} onCallStateChange={handleCallStateChange} />
+                <MeetingRoom
+                  meetingId={meetingId}
+                  minimized={!isVisible}
+                  onCallStateChange={handleCallStateChange}
+                />
               </div>
             );
           })}
-          {showFloatingCallPill && activeCall && (
-            <button
-              type="button"
-              onClick={() => router.push(`/dashboard/meetings/${encodeURIComponent(activeCall.meetingId)}`)}
-              style={{
-                position: "fixed",
-                left: "50%",
-                bottom: 20,
-                transform: "translateX(-50%)",
-                zIndex: 1000,
-                border: 0,
-                borderRadius: 999,
-                padding: "11px 18px",
-                background: "#dc2626",
-                color: "white",
-                fontWeight: 700,
-                boxShadow: "0 8px 24px rgba(0,0,0,.22)",
-                cursor: "pointer",
-              }}
-            >
-              {activeCall.title ? `${activeCall.title} · Return to call` : "Meeting in progress · Return to call"}
-            </button>
-          )}
         </main>
         <AiAssistantWidget />
       </div>

@@ -782,6 +782,111 @@
   background: #0b1020;
 }
 
+.roomPageMinimized {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background: #0b1020;
+  color: #f8fafc;
+}
+
+.miniCallHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #111827;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.miniCallTitle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.miniCallTitle span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.miniLiveDot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);
+}
+
+.miniCallActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.miniExpandBtn,
+.miniLeaveBtn {
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.miniExpandBtn {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.miniLeaveBtn {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.roomPanelMinimized {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #0b1020;
+}
+
+.liveCallShellMini {
+  display: grid;
+  height: 220px;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+  background: #0b1020;
+}
+
+.liveCallShellMini .liveKitRoom :global(.lk-control-bar) {
+  padding: 4px 6px;
+  gap: 4px;
+  min-height: 36px;
+}
+
+.liveCallShellMini .liveKitRoom :global(.lk-control-bar .lk-button) {
+  padding: 5px 8px;
+  font-size: 11px;
+}
+
+.liveCallShellMini .liveKitRoom :global(.lk-chat),
+.liveCallShellMini .liveKitRoom :global(.lk-control-bar .lk-chat-toggle),
+.liveCallShellMini .liveKitRoom :global(.lk-control-bar .lk-disconnect-button) {
+  display: none;
+}
+
 .liveKitRoom {
   position: relative;
   display: flex;

@@ -162,32 +162,55 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-app.get("/api/cron/work-reports", async (req, res) => {
-  const cronSecret = process.env.CRON_SECRET;
-  const authHeader = String(req.headers.authorization || "");
-  const hasCronSecret = Boolean(cronSecret && authHeader === `Bearer ${cronSecret}`);
+function isVercelCronRequest(req) {
+  return String(req.headers["user-agent"] || "").toLowerCase().startsWith("vercel-cron");
+}
 
-  if (!hasCronSecret) {
-    let authorizedManager = false;
-    await new Promise((resolve) => {
-      verifyToken(req, res, () => {
-        if (can(req.user, "report:view:any")) authorizedManager = true;
-        resolve();
-      });
-      if (!authHeader && !req.cookies?.token) resolve();
+async function authorizeWorkReportCron(req, res) {
+  const cronSecret = String(process.env.CRON_SECRET || "").trim();
+  const authHeader = String(req.headers.authorization || "").trim();
+  const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+
+  if (cronSecret && bearer === cronSecret) return true;
+  if (!cronSecret && isVercelCronRequest(req)) return true;
+  if (cronSecret && isVercelCronRequest(req)) {
+    res.status(401).json({
+      success: false,
+      message: "Cron secret mismatch. Set CRON_SECRET on Vercel and redeploy.",
     });
-    if (!authorizedManager) {
-      if (res.headersSent) return;
-      return res.status(401).json({
-        success: false,
-        message: "Unauthorized cron trigger. Configure CRON_SECRET on Vercel or authenticate as Manager.",
-      });
-    }
+    return false;
   }
+
+  const looksLikeJwt = bearer.split(".").length === 3;
+  if (!req.cookies?.token && !looksLikeJwt) {
+    res.status(401).json({
+      success: false,
+      message: "Unauthorized cron trigger. Configure CRON_SECRET on Vercel or authenticate as Manager.",
+    });
+    return false;
+  }
+
+  let allowed = false;
+  await verifyToken(req, res, () => {
+    allowed = can(req.user, "report:view:any");
+  });
+  if (allowed) return true;
+  if (!res.headersSent) {
+    res.status(401).json({
+      success: false,
+      message: "Unauthorized cron trigger. Configure CRON_SECRET on Vercel or authenticate as Manager.",
+    });
+  }
+  return false;
+}
+
+async function handleWorkReportCron(req, res) {
+  const authorized = await authorizeWorkReportCron(req, res);
+  if (!authorized) return;
 
   try {
     const [workReports, hrDigest, celebrations, pendingLeaveReminders] = await Promise.all([
-      runScheduledWorkReports(),
+      runScheduledWorkReports({ slot: req.query?.slot || null }),
       sendDailyHrDigest({ force: false }).catch((err) => ({ error: err.message })),
       postDailyCelebrationsToChat().catch((err) => ({ error: err.message })),
       emitPendingLeaveReminders().catch((err) => ({ error: err.message })),
@@ -207,7 +230,10 @@ app.get("/api/cron/work-reports", async (req, res) => {
     console.error("Vercel Cron Work Reports Error:", error);
     return res.status(500).json({ success: false, message: "Cron execution failed." });
   }
-});
+}
+
+app.get("/api/cron/work-reports", handleWorkReportCron);
+app.post("/api/cron/work-reports", handleWorkReportCron);
 
 // ─── API Routes ─────────────────────────────────────────────────────────────
 

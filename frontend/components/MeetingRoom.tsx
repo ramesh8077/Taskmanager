@@ -57,7 +57,7 @@ interface ActiveMeetingRecording {
   onTrackUnsubscribed: (track: import("livekit-client").Track) => void;
 }
 
-function MeetingCallTools({ meeting, onMeetingUpdated, onRecordingReady }: { meeting: Meeting; onMeetingUpdated: (meeting: Meeting) => void; onRecordingReady: (audio: Blob) => void }) {
+function MeetingCallTools({ meeting, onMeetingUpdated, onRecordingReady, minimized = false }: { meeting: Meeting; onMeetingUpdated: (meeting: Meeting) => void; onRecordingReady: (audio: Blob) => void; minimized?: boolean }) {
   const room = useRoomContext();
   const participants = useParticipants();
   const [panel, setPanel] = useState<"people" | "details" | "notes" | null>(null);
@@ -299,6 +299,8 @@ function MeetingCallTools({ meeting, onMeetingUpdated, onRecordingReady }: { mee
     void publish({ type: "hand", raised: next });
   }
 
+  if (minimized) return null;
+
   return (
     <>
       <div className={styles.meetingQuickActions} aria-label="Meeting options">
@@ -432,9 +434,11 @@ export interface ActiveMeetingState {
 
 export default function MeetingRoom({
   meetingId,
+  minimized = false,
   onCallStateChange,
 }: {
   meetingId: string;
+  minimized?: boolean;
   onCallStateChange?: (state: ActiveMeetingState) => void;
 }) {
   const router = useRouter();
@@ -622,38 +626,67 @@ export default function MeetingRoom({
     ? new Intl.DateTimeFormat("en-IN", { dateStyle: "full", timeStyle: "short" }).format(new Date(meeting.scheduledAt))
     : "";
 
+  if (minimized && !joinInfo) return null;
+
   return (
     <ProtectedRoute>
-      <section className={styles.roomPage}>
-        <div className={styles.roomHeader}>
-          <div>
-            <p className={styles.roomEyebrow}>TEAM MEETING</p>
-            <h1>{loading ? "Loading meeting…" : meeting?.title || "Meeting details"}</h1>
-            {meeting && <p>{scheduledLabel} · {meeting.durationMinutes} minutes · Hosted by {meeting.host?.name}</p>}
-          </div>
-          <div className={styles.roomActions}>
-            <button
-              type="button"
-              className={styles.secondaryButton}
-              title={joinInfo ? "Keep the call active while using other pages" : undefined}
-              onClick={() => router.push("/dashboard/meetings")}
-            >
-              {joinInfo ? "Minimize call" : "Back to meetings"}
-            </button>
-            {isHost && meeting?.status === "SCHEDULED" && !joinInfo && (
-              <button className={styles.secondaryButton} onClick={() => void cancelMeeting()} disabled={busy}>Cancel meeting</button>
-            )}
-            {joinInfo && isHost && (
-              <button className={styles.secondaryButton} onClick={() => void endMeeting()} disabled={busy}>
-                {busy ? "Ending…" : "End for everyone"}
+      <section className={minimized ? styles.roomPageMinimized : styles.roomPage}>
+        {minimized ? (
+          <div className={styles.miniCallHeader}>
+            <div className={styles.miniCallTitle}>
+              <span className={styles.miniLiveDot} aria-hidden="true" />
+              <span>{meeting?.title || "Meeting in progress"}</span>
+            </div>
+            <div className={styles.miniCallActions}>
+              <button
+                type="button"
+                className={styles.miniExpandBtn}
+                onClick={() => router.push(`/dashboard/meetings/${encodeURIComponent(meetingId)}`)}
+                title="Expand meeting window"
+              >
+                Expand
               </button>
-            )}
+              <button
+                type="button"
+                className={styles.miniLeaveBtn}
+                onClick={() => void leave()}
+                title="Leave meeting"
+              >
+                Leave
+              </button>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className={styles.roomHeader}>
+            <div>
+              <p className={styles.roomEyebrow}>TEAM MEETING</p>
+              <h1>{loading ? "Loading meeting…" : meeting?.title || "Meeting details"}</h1>
+              {meeting && <p>{scheduledLabel} · {meeting.durationMinutes} minutes · Hosted by {meeting.host?.name}</p>}
+            </div>
+            <div className={styles.roomActions}>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                title={joinInfo ? "Keep the call active while using other pages" : undefined}
+                onClick={() => router.push("/dashboard/meetings")}
+              >
+                {joinInfo ? "Minimize call" : "Back to meetings"}
+              </button>
+              {isHost && meeting?.status === "SCHEDULED" && !joinInfo && (
+                <button className={styles.secondaryButton} onClick={() => void cancelMeeting()} disabled={busy}>Cancel meeting</button>
+              )}
+              {joinInfo && isHost && (
+                <button className={styles.secondaryButton} onClick={() => void endMeeting()} disabled={busy}>
+                  {busy ? "Ending…" : "End for everyone"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
-        <div className={styles.roomPanel}>
+        <div className={minimized ? styles.roomPanelMinimized : styles.roomPanel}>
           {joinInfo ? (
-            <div className={styles.liveCallShell}>
+            <div className={minimized ? styles.liveCallShellMini : styles.liveCallShell}>
               <LiveKitRoom
                 serverUrl={joinInfo.serverUrl}
                 token={joinInfo.token}
@@ -665,16 +698,18 @@ export default function MeetingRoom({
                 onError={(callError) => setError(callError.message || "Call connect nahi ho paayi.")}
                 className={styles.liveKitRoom}
               >
-                {meeting && <MeetingCallTools meeting={meeting} onMeetingUpdated={setMeeting} onRecordingReady={setRecordedAudio} />}
+                {meeting && <MeetingCallTools meeting={meeting} onMeetingUpdated={setMeeting} onRecordingReady={setRecordedAudio} minimized={minimized} />}
                 <VideoConference />
                 <RoomAudioRenderer />
               </LiveKitRoom>
-              <div className={styles.callFooter}>
-                {error && <p className={styles.roomError}>{error}</p>}
-                <button className={styles.secondaryButton} onClick={() => void leave()}>
-                  Leave meeting
-                </button>
-              </div>
+              {!minimized && (
+                <div className={styles.callFooter}>
+                  {error && <p className={styles.roomError}>{error}</p>}
+                  <button className={styles.secondaryButton} onClick={() => void leave()}>
+                    Leave meeting
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className={styles.roomNotice}>

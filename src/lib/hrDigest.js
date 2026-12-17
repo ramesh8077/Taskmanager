@@ -12,6 +12,7 @@ const {
   sendEmailChannel,
   sendWhatsappChannel,
   logDelivery,
+  blockingEmailStatuses,
 } = require("./notificationDispatcher");
 
 async function loadSettingsPlain() {
@@ -174,7 +175,12 @@ async function sendDailyHrDigest({ force = false, targetDate = null } = {}) {
   const digestDedupe = `hr-digest:${todayStr}`;
   if (!force && db.NotificationLog) {
     const alreadySent = await db.NotificationLog.findOne({
-      where: { eventType: "hr_daily_digest", dedupeKey: { [Op.like]: `${digestDedupe}:%` } },
+      where: {
+        eventType: "hr_daily_digest",
+        channel: "EMAIL",
+        status: { [Op.in]: blockingEmailStatuses() },
+        dedupeKey: { [Op.like]: `${digestDedupe}:%` },
+      },
       attributes: ["id"],
     });
     if (alreadySent) {

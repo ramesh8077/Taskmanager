@@ -281,6 +281,62 @@ test("runScheduledWorkReports triggers To-Do, EOD, and Monthly on schedule and d
   }
 });
 
+test("eod cron slot sends the day-end report even when the clock is still before 18:00 IST", async () => {
+  const origUserFindAll = db.User.findAll;
+  const origSettingFindOne = db.AttendanceSetting.findOne;
+  const origHolidayFindAll = db.AttendanceHoliday.findAll;
+  const origLogFindOne = db.NotificationLog.findOne;
+  const origLogCreate = db.NotificationLog.create;
+  const origTaskFindAll = db.Task.findAll;
+  const origTicketFindAll = db.Ticket.findAll;
+  const origRecordFindAll = db.AttendanceRecord.findAll;
+  const origLeaveFindAll = db.LeaveRequest.findAll;
+  const origEmail = process.env.WORK_REPORT_EMAIL;
+  const sent = [];
+
+  try {
+    process.env.WORK_REPORT_EMAIL = "kanika@flipproservices.com";
+    db.Task.findAll = async () => [];
+    db.Ticket.findAll = async () => [];
+    db.AttendanceRecord.findAll = async () => [];
+    db.LeaveRequest.findAll = async () => [];
+    db.User.findAll = async () => [];
+    db.AttendanceSetting.findOne = async () => ({
+      get: () => ({ ...DEFAULT_SETTINGS, timezone: "Asia/Kolkata" }),
+    });
+    db.AttendanceHoliday.findAll = async () => [];
+    db.NotificationLog.findOne = async () => null;
+    db.NotificationLog.create = async (payload) => {
+      sent.push(payload);
+      return payload;
+    };
+
+    // 17:45 IST = 12:15 UTC. Time gate alone skips EOD; the eod cron slot must still send it.
+    const slotted = await runScheduledWorkReports({
+      now: new Date("2026-12-15T12:15:00.000Z"),
+      slot: "eod",
+    });
+    assert.ok(slotted.results.some((result) => result.type === "eod"));
+
+    sent.length = 0;
+    const timed = await runScheduledWorkReports({ now: new Date("2026-12-15T12:15:00.000Z") });
+    assert.equal(timed.results.some((result) => result.type === "eod"), false);
+    assert.ok(timed.results.some((result) => result.type === "todo"));
+  } finally {
+    db.User.findAll = origUserFindAll;
+    db.AttendanceSetting.findOne = origSettingFindOne;
+    db.AttendanceHoliday.findAll = origHolidayFindAll;
+    db.NotificationLog.findOne = origLogFindOne;
+    db.NotificationLog.create = origLogCreate;
+    db.Task.findAll = origTaskFindAll;
+    db.Ticket.findAll = origTicketFindAll;
+    db.AttendanceRecord.findAll = origRecordFindAll;
+    db.LeaveRequest.findAll = origLeaveFindAll;
+    if (origEmail === undefined) delete process.env.WORK_REPORT_EMAIL;
+    else process.env.WORK_REPORT_EMAIL = origEmail;
+  }
+});
+
 test("sendWorkReportEmail sends full report to WORK_REPORT_EMAIL and personalized reports to SUB_MANAGER/TEAM_LEAD/EMPLOYEE/INTERN", async () => {
   const { tasks, tickets } = sampleDataset();
   const roleUsers = [
@@ -300,11 +356,13 @@ test("sendWorkReportEmail sends full report to WORK_REPORT_EMAIL and personalize
   const origWorkReportEmail = process.env.WORK_REPORT_EMAIL;
   const origSmtpUser = process.env.SMTP_USER;
   const origSmtpPass = process.env.SMTP_PASS;
+  const origSmtpAccounts = process.env.SMTP_ACCOUNTS_JSON;
 
   try {
     process.env.WORK_REPORT_EMAIL = "kanika@flipproservices.com";
     delete process.env.SMTP_USER;
     delete process.env.SMTP_PASS;
+    delete process.env.SMTP_ACCOUNTS_JSON;
 
     db.Task.findAll = async () => tasks;
     db.Ticket.findAll = async () => tickets;
@@ -350,5 +408,44 @@ test("sendWorkReportEmail sends full report to WORK_REPORT_EMAIL and personalize
     else process.env.SMTP_USER = origSmtpUser;
     if (origSmtpPass === undefined) delete process.env.SMTP_PASS;
     else process.env.SMTP_PASS = origSmtpPass;
+    if (origSmtpAccounts === undefined) delete process.env.SMTP_ACCOUNTS_JSON;
+    else process.env.SMTP_ACCOUNTS_JSON = origSmtpAccounts;
+  }
+});
+
+test("resolveSmtpCredentials and resolveFromAddress use per-user SMTP_ACCOUNTS_JSON when configured", () => {
+  const { resolveSmtpCredentials, resolveFromAddress } = require("../lib/notificationDispatcher");
+  const origAccounts = process.env.SMTP_ACCOUNTS_JSON;
+  const origUser = process.env.SMTP_USER;
+  const origPass = process.env.SMTP_PASS;
+
+  try {
+    process.env.SMTP_USER = "kanika@flipproservices.com";
+    process.env.SMTP_PASS = "kanika-pass";
+    process.env.SMTP_ACCOUNTS_JSON = JSON.stringify({
+      "nisha@flipproservices.com": "nisha-pass",
+      "vishal@flipproservices.com": "vishal-pass",
+    });
+
+    const nishaCreds = resolveSmtpCredentials("Nisha (TEAM_LEAD) <nisha@flipproservices.com>");
+    assert.deepEqual(nishaCreds, { user: "nisha@flipproservices.com", pass: "nisha-pass" });
+    assert.equal(
+      resolveFromAddress("Nisha (TEAM_LEAD) <nisha@flipproservices.com>", nishaCreds.user),
+      "Nisha (TEAM_LEAD) <nisha@flipproservices.com>"
+    );
+
+    const unknownCreds = resolveSmtpCredentials("Other <other@flipproservices.com>");
+    assert.deepEqual(unknownCreds, { user: "kanika@flipproservices.com", pass: "kanika-pass" });
+    assert.equal(
+      resolveFromAddress("Other <other@flipproservices.com>", unknownCreds.user),
+      '"Other" <kanika@flipproservices.com>'
+    );
+  } finally {
+    if (origAccounts === undefined) delete process.env.SMTP_ACCOUNTS_JSON;
+    else process.env.SMTP_ACCOUNTS_JSON = origAccounts;
+    if (origUser === undefined) delete process.env.SMTP_USER;
+    else process.env.SMTP_USER = origUser;
+    if (origPass === undefined) delete process.env.SMTP_PASS;
+    else process.env.SMTP_PASS = origPass;
   }
 });

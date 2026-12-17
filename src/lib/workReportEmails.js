@@ -8,7 +8,7 @@ const {
   monthRange,
 } = require("./attendanceHelpers");
 const { buildDailyHrDigest } = require("./hrDigest");
-const { sendEmailChannel, logDelivery } = require("./notificationDispatcher");
+const { sendEmailChannel, logDelivery, blockingEmailStatuses } = require("./notificationDispatcher");
 
 const TERMINAL_TASK_STATUSES = new Set(["Completed", "DONE"]);
 const TERMINAL_TICKET_STATUSES = new Set(["Resolved", "Closed", "DONE"]);
@@ -1266,7 +1266,7 @@ async function sendWorkReportEmail({
         where: {
           eventType,
           dedupeKey: baseDedupe,
-          status: { [Op.in]: ["SENT", "SIMULATED"] },
+          status: { [Op.in]: blockingEmailStatuses() },
         },
         attributes: ["id"],
       });
@@ -1314,61 +1314,72 @@ async function sendWorkReportEmail({
       raw: true,
     });
 
-    for (const member of roleUsers) {
-      const memberEmail = String(member?.email || "").trim();
-      if (!memberEmail) continue;
+    const BATCH_SIZE = 3;
+    for (let i = 0; i < roleUsers.length; i += BATCH_SIZE) {
+      const batch = roleUsers.slice(i, i + BATCH_SIZE);
+      const batchResults = await Promise.all(
+        batch.map(async (member) => {
+          const memberEmail = String(member?.email || "").trim();
+          if (!memberEmail) return null;
 
-      const userDedupe = `work-report:${report.type}:${report.periodKey}:to:${targetTo.toLowerCase()}:from:${member.id}`;
-      if (!force && db.NotificationLog?.findOne) {
-        const existing = await db.NotificationLog.findOne({
-          where: {
+          const userDedupe = `work-report:${report.type}:${report.periodKey}:to:${targetTo.toLowerCase()}:from:${member.id}`;
+          if (!force && db.NotificationLog?.findOne) {
+            const existing = await db.NotificationLog.findOne({
+              where: {
+                eventType,
+                dedupeKey: userDedupe,
+                status: { [Op.in]: blockingEmailStatuses() },
+              },
+              attributes: ["id"],
+            });
+            if (existing) {
+              return { delivery: { email: targetTo, from: memberEmail, userId: member.id, status: "ALREADY_SENT" }, sent: false };
+            }
+          }
+
+          const personalReport = await buildWorkReport({
+            type,
+            targetDate,
+            month,
+            settings,
+            userId: member.id,
+            userName: member.name,
+          });
+
+          const dynamicFrom = `${member.name} (${member.position}) <${memberEmail}>`;
+          const outcome = await sendEmailChannel({
+            to: targetTo,
+            from: dynamicFrom,
+            replyTo: memberEmail,
+            subject: personalReport.subject,
+            text: personalReport.text,
+            html: personalReport.html,
+          });
+
+          await logDelivery({
+            userId: member.id,
+            channel: "EMAIL",
             eventType,
-            dedupeKey: userDedupe,
-            status: { [Op.in]: ["SENT", "SIMULATED"] },
-          },
-          attributes: ["id"],
-        });
-        if (existing) {
-          deliveries.push({ email: targetTo, from: memberEmail, userId: member.id, status: "ALREADY_SENT" });
-          continue;
-        }
-      }
+            recipient: targetTo,
+            subject: personalReport.subject,
+            message: personalReport.text,
+            status: outcome.status,
+            errorMessage: outcome.error || null,
+            dedupeKey: force ? `${userDedupe}:manual:${Date.now()}` : userDedupe,
+            metadata: { type: personalReport.type, periodKey: personalReport.periodKey, userId: member.id, from: memberEmail, stats: personalReport.stats },
+          });
 
-      const personalReport = await buildWorkReport({
-        type,
-        targetDate,
-        month,
-        settings,
-        userId: member.id,
-        userName: member.name,
-      });
+          return {
+            delivery: { email: targetTo, from: memberEmail, userId: member.id, ...outcome },
+            sent: outcome.status === "SENT" || outcome.status === "SIMULATED",
+          };
+        })
+      );
 
-      const dynamicFrom = `${member.name} (${member.position}) <${memberEmail}>`;
-      const outcome = await sendEmailChannel({
-        to: targetTo,
-        from: dynamicFrom,
-        replyTo: memberEmail,
-        subject: personalReport.subject,
-        text: personalReport.text,
-        html: personalReport.html,
-      });
-
-      await logDelivery({
-        userId: member.id,
-        channel: "EMAIL",
-        eventType,
-        recipient: targetTo,
-        subject: personalReport.subject,
-        message: personalReport.text,
-        status: outcome.status,
-        errorMessage: outcome.error || null,
-        dedupeKey: force ? `${userDedupe}:manual:${Date.now()}` : userDedupe,
-        metadata: { type: personalReport.type, periodKey: personalReport.periodKey, userId: member.id, from: memberEmail, stats: personalReport.stats },
-      });
-
-      deliveries.push({ email: targetTo, from: memberEmail, userId: member.id, ...outcome });
-      if (outcome.status === "SENT" || outcome.status === "SIMULATED") {
-        sentCount += 1;
+      for (const item of batchResults) {
+        if (!item) continue;
+        deliveries.push(item.delivery);
+        if (item.sent) sentCount += 1;
       }
     }
   }
@@ -1384,7 +1395,7 @@ async function sendWorkReportEmail({
   };
 }
 
-async function runScheduledWorkReports({ now = new Date() } = {}) {
+async function runScheduledWorkReports({ now = new Date(), slot = null } = {}) {
   if (String(process.env.WORK_REPORT_ENABLED || "true").toLowerCase() === "false") {
     return { skipped: true, reason: "WORK_REPORT_ENABLED=false" };
   }
@@ -1418,18 +1429,21 @@ async function runScheduledWorkReports({ now = new Date() } = {}) {
   const eodTime = process.env.WORK_REPORT_EOD_TIME || "18:00";
   const monthlyDay = Number(process.env.WORK_REPORT_MONTHLY_DAY || 1);
   const monthlyTime = process.env.WORK_REPORT_MONTHLY_TIME || "09:30";
+  const normalizedSlot = String(slot || "").trim().toLowerCase();
+  const forceMorning = normalizedSlot === "morning";
+  const forceEod = normalizedSlot === "eod";
 
   const results = [];
 
-  if (workingDay && currentHm >= todoTime) {
+  if (workingDay && (forceMorning || currentHm >= todoTime)) {
     results.push(await sendWorkReportEmail({ type: "todo", targetDate: todayStr, settings }));
   }
 
-  if (workingDay && currentHm >= eodTime) {
+  if (workingDay && (forceEod || currentHm >= eodTime)) {
     results.push(await sendWorkReportEmail({ type: "eod", targetDate: todayStr, settings }));
   }
 
-  if (dayOfMonth === monthlyDay && currentHm >= monthlyTime) {
+  if (dayOfMonth === monthlyDay && (forceMorning || currentHm >= monthlyTime)) {
     const prevMonth = previousMonthString(todayStr);
     results.push(await sendWorkReportEmail({ type: "monthly", month: prevMonth, settings }));
   }
