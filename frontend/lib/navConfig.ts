@@ -30,6 +30,7 @@ export const navigationItems: readonly NavigationItem[] = [
   { label: "Members", href: "/dashboard/members", icon: "M", allowedPositions: managers, permission: "user:view:any" },
   { label: "Deadline Requests", href: "/dashboard/deadline-requests", icon: "R", allowedPositions: ["MANAGER", "SUB_MANAGER", "TEAM_LEAD"], permission: "task:update:own" },
   { label: "Reports", href: "/dashboard/reports", icon: "P", allowedPositions: managers, permission: "report:view:any" },
+  { label: "My Reports", href: "/dashboard/my-reports", icon: "P", allowedPositions: [...leads, ...employees], permission: "task:view:own" },
   { label: "Settings", href: "/dashboard/settings", icon: "S", allowedPositions: managers, permission: "settings:manage" },
   { label: "Team Tasks", href: "/dashboard/team-tasks", icon: "T", allowedPositions: leads, permission: "task:view:own" },
   { label: "Team Tickets", href: "/dashboard/team-tickets", icon: "K", allowedPositions: leads, permission: "ticket:view:own" },

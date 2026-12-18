@@ -11,6 +11,7 @@ import WorkItemsTable from "@/components/WorkItemsTable";
 import DashboardDirectory from "@/components/DashboardDirectory";
 import TeamDirectory from "@/components/TeamDirectory";
 import WorkspaceReports from "@/components/WorkspaceReports";
+import MyReportsWorkspace from "@/components/MyReportsWorkspace";
 import WorkspaceSettings from "@/components/WorkspaceSettings";
 import WorkspaceProfile from "@/components/WorkspaceProfile";
 import ProjectsDirectory from "@/components/ProjectsDirectory";
@@ -59,6 +60,8 @@ export default function DashboardSectionPage() {
             <ProjectsDirectory />
           ) : item.href === "/dashboard/reports" ? (
             <WorkspaceReports />
+          ) : item.href === "/dashboard/my-reports" ? (
+            <MyReportsWorkspace />
           ) : item.href === "/dashboard/settings" ? (
             <WorkspaceSettings />
           ) : item.href === "/dashboard/profile" ? (

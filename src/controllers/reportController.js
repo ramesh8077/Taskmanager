@@ -339,9 +339,147 @@ async function getWorkReportEmailLogs(req, res) {
   }
 }
 
+async function getMyReport(req, res) {
+  try {
+    const userId = Number(req.user?.id);
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "Unauthorized." });
+    }
+
+    const rawType = String(req.query?.type || "todo").trim().toLowerCase();
+    const type = ["todo", "eod", "monthly"].includes(rawType) ? rawType : "todo";
+    const targetDate = req.query?.date && /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date))
+      ? String(req.query.date)
+      : null;
+    const month = req.query?.month && /^\d{4}-\d{2}$/.test(String(req.query.month))
+      ? String(req.query.month)
+      : null;
+
+    const [taskGroups, ticketGroups, report] = await Promise.all([
+      Task.findAll({
+        where: { assignedTo: userId },
+        attributes: ["status", [db.sequelize.fn("COUNT", db.sequelize.col("id")), "count"]],
+        group: ["status"],
+        raw: true,
+      }),
+      Ticket.findAll({
+        where: { assignedTo: userId },
+        attributes: ["status", [db.sequelize.fn("COUNT", db.sequelize.col("id")), "count"]],
+        group: ["status"],
+        raw: true,
+      }),
+      buildWorkReport({
+        type,
+        targetDate,
+        month,
+        userId,
+        userName: req.user?.name || null,
+      }),
+    ]);
+
+    let totalTasks = 0;
+    let completedTasks = 0;
+    for (const row of taskGroups) {
+      const count = Number(row.count) || 0;
+      totalTasks += count;
+      if (["Completed", "DONE"].includes(row.status)) completedTasks += count;
+    }
+
+    let totalTickets = 0;
+    let resolvedTickets = 0;
+    for (const row of ticketGroups) {
+      const count = Number(row.count) || 0;
+      totalTickets += count;
+      if (["Resolved", "Closed", "DONE"].includes(row.status)) resolvedTickets += count;
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        summary: {
+          tasks: totalTasks,
+          openTasks: Math.max(0, totalTasks - completedTasks),
+          completedTasks,
+          tickets: totalTickets,
+          openTickets: Math.max(0, totalTickets - resolvedTickets),
+          resolvedTickets,
+        },
+        report,
+      },
+    });
+  } catch (error) {
+    console.error("Get My Report Error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load your report." });
+  }
+}
+
+async function getMyEmailLogs(req, res) {
+  try {
+    const userId = Number(req.user?.id);
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "Unauthorized." });
+    }
+
+    const rawPage = Number(req.query?.page || 1);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.trunc(rawPage) : 1;
+    const rawPageSize = Number(req.query?.pageSize || 10);
+    const pageSize = Number.isFinite(rawPageSize) ? Math.min(100, Math.max(1, Math.trunc(rawPageSize))) : 10;
+    const offset = (page - 1) * pageSize;
+    const statusFilter = String(req.query?.status || "").trim().toUpperCase();
+    const validStatuses = new Set(["SENT", "FAILED", "SIMULATED", "SKIPPED"]);
+
+    const where = { channel: "EMAIL", userId };
+    if (validStatuses.has(statusFilter)) {
+      where.status = statusFilter;
+    }
+
+    const [result, statusRows] = await Promise.all([
+      NotificationLog.findAndCountAll({
+        where,
+        order: [["id", "DESC"]],
+        limit: pageSize,
+        offset,
+        attributes: ["id", "userId", "eventType", "recipient", "subject", "message", "status", "errorMessage", "metadata", "createdAt"],
+        raw: true,
+      }),
+      NotificationLog.findAll({
+        where: { channel: "EMAIL", userId },
+        attributes: ["status", [db.sequelize.fn("COUNT", db.sequelize.col("id")), "count"]],
+        group: ["status"],
+        raw: true,
+      }),
+    ]);
+
+    const counts = { SENT: 0, FAILED: 0, SIMULATED: 0, SKIPPED: 0 };
+    for (const row of statusRows) {
+      if (row.status in counts) counts[row.status] = Number(row.count) || 0;
+    }
+
+    const total = Number(result.count) || 0;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        counts,
+        total,
+        page,
+        pageSize,
+        totalPages,
+        logs: result.rows,
+      },
+    });
+  } catch (error) {
+    console.error("Get My Email Logs Error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load your email logs." });
+  }
+}
+
 module.exports = {
   getWorkspaceReport,
   previewWorkReportEmail,
   sendWorkReportEmailNow,
   getWorkReportEmailLogs,
+  getMyReport,
+  getMyEmailLogs,
 };
