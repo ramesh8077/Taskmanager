@@ -38,10 +38,13 @@ module.exports = {
       },
     });
 
-    await queryInterface.addIndex("attendance_streak_histories", ["userId", "month"], {
-      unique: true,
-      name: "attendance_streak_histories_user_month_uq",
-    });
+    const indexes = await queryInterface.showIndex("attendance_streak_histories");
+    if (!indexes.some((index) => index.name === "attendance_streak_histories_user_month_uq")) {
+      await queryInterface.addIndex("attendance_streak_histories", ["userId", "month"], {
+        unique: true,
+        name: "attendance_streak_histories_user_month_uq",
+      });
+    }
   },
 
   async down(queryInterface) {

@@ -36,13 +36,15 @@ export default function DashboardShell({ children }: { children: ReactNode }) {
   const miniContainerRef = useRef<HTMLDivElement | null>(null);
 
   const handleCallStateChange = useCallback((state: ActiveMeetingState) => {
+    if (!state.inCall) {
+      setMiniPos(null);
+    }
     setActiveCall((current) => {
       if (state.inCall) {
         if (current?.meetingId === state.meetingId && current?.title === state.title) return current;
         return { meetingId: state.meetingId, title: state.title };
       }
       if (current?.meetingId === state.meetingId) {
-        setMiniPos(null);
         return null;
       }
       return current;

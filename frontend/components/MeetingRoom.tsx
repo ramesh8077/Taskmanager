@@ -544,14 +544,14 @@ export default function MeetingRoom({
     }
   }
 
-  async function recordJoinedAttendance() {
+  const recordJoinedAttendance = useCallback(async () => {
     try {
       await API.post(`/meetings/${meetingId}/attend`);
       await loadMeeting();
     } catch (requestError) {
       setError(messageFrom(requestError, "Call connect ho gayi, lekin attendance save nahi ho paayi."));
     }
-  }
+  }, [loadMeeting, meetingId]);
 
   const leave = useCallback(async (redirect = true) => {
     if (leaving.current) return;
@@ -583,13 +583,21 @@ export default function MeetingRoom({
     });
   }, [meetingId, onCallStateChange]);
 
-  function handleRoomDisconnected(reason?: DisconnectReason) {
+  const handleRoomConnected = useCallback(() => {
+    void recordJoinedAttendance();
+  }, [recordJoinedAttendance]);
+
+  const handleRoomDisconnected = useCallback((reason?: DisconnectReason) => {
     if (leaving.current) return;
     if (reason !== DisconnectReason.CLIENT_INITIATED) {
       setError("Call connection band ho gayi.");
     }
     void leave(false).then(() => loadMeeting());
-  }
+  }, [leave, loadMeeting]);
+
+  const handleRoomError = useCallback((callError: Error) => {
+    setError(callError.message || "Call connect nahi ho paayi.");
+  }, []);
 
   async function endMeeting() {
     setBusy(true);
@@ -742,9 +750,9 @@ export default function MeetingRoom({
                 connect
                 video
                 audio
-                onConnected={() => void recordJoinedAttendance()}
+                onConnected={handleRoomConnected}
                 onDisconnected={handleRoomDisconnected}
-                onError={(callError) => setError(callError.message || "Call connect nahi ho paayi.")}
+                onError={handleRoomError}
                 className={styles.liveKitRoom}
               >
                 {meeting && <MeetingCallTools meeting={meeting} onMeetingUpdated={setMeeting} onRecordingReady={setRecordedAudio} minimized={minimized} />}

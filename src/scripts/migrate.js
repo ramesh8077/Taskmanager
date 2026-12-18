@@ -34,7 +34,7 @@ async function migrate() {
     if (applied.has(file)) continue;
     const migration = require(path.join(migrationDirectory, file));
     console.log(`Applying migration ${file}`);
-    await migration.up(db.sequelize.getQueryInterface());
+    await migration.up(db.sequelize.getQueryInterface(), db.Sequelize);
     await db.sequelize.query(
       "INSERT INTO `schema_migrations` (`migration_name`) VALUES (?)",
       { replacements: [file] }

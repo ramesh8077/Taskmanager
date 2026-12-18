@@ -10,7 +10,7 @@ const {
 const { loadLivePresenceMap } = require("../lib/attendanceLinkHelpers");
 const { buildWorkReport, sendWorkReportEmail } = require("../lib/workReportEmails");
 
-const { Task, Ticket, User, AttendanceSetting, AttendanceRecord, AttendanceHoliday } = db;
+const { Task, Ticket, User, AttendanceSetting, AttendanceRecord, AttendanceHoliday, NotificationLog } = db;
 
 async function getWorkspaceReport(req, res) {
   try {
@@ -282,8 +282,66 @@ async function sendWorkReportEmailNow(req, res) {
   }
 }
 
+async function getWorkReportEmailLogs(req, res) {
+  try {
+    const rawPage = Number(req.query?.page || 1);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.trunc(rawPage) : 1;
+    const rawPageSize = Number(req.query?.pageSize || req.query?.limit || 10);
+    const pageSize = Number.isFinite(rawPageSize) ? Math.min(100, Math.max(1, Math.trunc(rawPageSize))) : 10;
+    const offset = (page - 1) * pageSize;
+    const statusFilter = String(req.query?.status || "").trim().toUpperCase();
+    const validStatuses = new Set(["SENT", "FAILED", "SIMULATED", "SKIPPED"]);
+
+    const where = { channel: "EMAIL" };
+    if (validStatuses.has(statusFilter)) {
+      where.status = statusFilter;
+    }
+
+    const [result, statusRows] = await Promise.all([
+      NotificationLog.findAndCountAll({
+        where,
+        order: [["id", "DESC"]],
+        limit: pageSize,
+        offset,
+        attributes: ["id", "userId", "eventType", "recipient", "subject", "message", "status", "errorMessage", "metadata", "createdAt"],
+        raw: true,
+      }),
+      NotificationLog.findAll({
+        where: { channel: "EMAIL" },
+        attributes: ["status", [db.sequelize.fn("COUNT", db.sequelize.col("id")), "count"]],
+        group: ["status"],
+        raw: true,
+      }),
+    ]);
+
+    const counts = { SENT: 0, FAILED: 0, SIMULATED: 0, SKIPPED: 0 };
+    for (const row of statusRows) {
+      if (row.status in counts) counts[row.status] = Number(row.count) || 0;
+    }
+
+    const total = Number(result.count) || 0;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        counts,
+        total,
+        page,
+        pageSize,
+        totalPages,
+        logs: result.rows,
+      },
+    });
+  } catch (error) {
+    console.error("Get Work Report Email Logs Error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load email delivery logs." });
+  }
+}
+
 module.exports = {
   getWorkspaceReport,
   previewWorkReportEmail,
   sendWorkReportEmailNow,
+  getWorkReportEmailLogs,
 };

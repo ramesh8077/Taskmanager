@@ -993,6 +993,16 @@ async function buildEodReport({ targetDate = null, settings: providedSettings = 
     }),
   ].join("");
 
+  const narrativeHtml = renderNarrativeCard({
+    greeting: `Dear ${brand.adminName || "Kanika Mam"},`,
+    intro: userName
+      ? `Please find below my end-of-day work summary for ${formatPrettyDate(dateStr)}:`
+      : `Please find below the team end-of-day work summary for ${formatPrettyDate(dateStr)}:`,
+    items: doneToday.length ? doneToday : activeUpdatedToday,
+    closingName: userName || `${brand.name} Team`,
+    accent: REPORT_THEMES.eod.accent,
+  });
+
   const subject = `[${brand.name}] Day-End (EOD) Report (${dateStr}) · ${tasksDoneToday.length} Tasks, ${ticketsResolvedToday.length} Tickets Done`;
   const summaryNote =
     attendanceNote ||
@@ -1003,6 +1013,7 @@ async function buildEodReport({ targetDate = null, settings: providedSettings = 
     subtitle: `${doneToday.length} total closures today · ${carryForwardOverdue.length} carry-forward items`,
     summaryNote,
     preheader: `${tasksDoneToday.length} tasks done · ${ticketsResolvedToday.length} tickets resolved · ${carryForwardOverdue.length} carry-forward`,
+    narrativeHtml,
     meter,
     kpiCards,
     sectionsHtml,
@@ -1293,7 +1304,12 @@ async function sendWorkReportEmail({
       status: outcome.status,
       errorMessage: outcome.error || null,
       dedupeKey: force ? `${baseDedupe}:manual:${Date.now()}` : baseDedupe,
-      metadata: { type: report.type, periodKey: report.periodKey, stats: report.stats },
+      metadata: {
+        type: report.type,
+        periodKey: report.periodKey,
+        stats: report.stats,
+        ...(report.html && report.html.length <= 48000 ? { html: report.html } : {}),
+      },
     });
 
     deliveries.push({ email, ...outcome });
@@ -1366,7 +1382,14 @@ async function sendWorkReportEmail({
             status: outcome.status,
             errorMessage: outcome.error || null,
             dedupeKey: force ? `${userDedupe}:manual:${Date.now()}` : userDedupe,
-            metadata: { type: personalReport.type, periodKey: personalReport.periodKey, userId: member.id, from: memberEmail, stats: personalReport.stats },
+            metadata: {
+              type: personalReport.type,
+              periodKey: personalReport.periodKey,
+              userId: member.id,
+              from: memberEmail,
+              stats: personalReport.stats,
+              ...(personalReport.html && personalReport.html.length <= 48000 ? { html: personalReport.html } : {}),
+            },
           });
 
           return {
