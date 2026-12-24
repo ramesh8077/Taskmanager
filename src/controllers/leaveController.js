@@ -12,7 +12,7 @@ const {
   buildBirthdayOccurrencesForMonth,
   resolveApprovalRecipients,
 } = require("../lib/attendanceHelpers");
-const { dispatchMultiChannelAlert } = require("../lib/notificationDispatcher");
+const { dispatchMultiChannelAlert, sendEmailChannel, logDelivery } = require("../lib/notificationDispatcher");
 
 const { User, AttendanceSetting, AttendancePreference, AttendanceRecord, AttendanceHoliday, LeaveRequest, Notification } = db;
 
@@ -329,9 +329,11 @@ async function applyLeave(req, res) {
       });
     }
 
+    const tasks = [];
+
     if (outcome?.recipients?.length) {
-      Promise.all(
-        outcome.recipients.map(async (recipient) => {
+      tasks.push(
+        ...outcome.recipients.map(async (recipient) => {
           const pref = await AttendancePreference.findByPk(recipient.id, { raw: true });
           return dispatchMultiChannelAlert({
             user: recipient,
@@ -345,7 +347,89 @@ async function applyLeave(req, res) {
             channels: ["EMAIL", "WHATSAPP"],
           });
         })
-      ).catch((err) => console.error("Leave apply external alert failed:", err.message));
+      );
+    }
+
+    const leaveAdminEmails = String(
+      process.env.LEAVE_NOTIFICATION_EMAIL || process.env.WORK_REPORT_EMAIL || ""
+    )
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const recipientEmails = new Set(
+      (outcome?.recipients || []).map((r) => String(r.email || "").trim().toLowerCase()).filter(Boolean)
+    );
+    const applicantEmail = String(req.user.email || "").trim();
+    const dynamicFrom = applicantEmail ? `${req.user.name} (${req.user.position}) <${applicantEmail}>` : null;
+    const leaveSubject = `[TaskManager] Leave Application · ${req.user.name} (${outcome.leave.totalDays}d ${leaveType})`;
+    const leaveReviewUrl = `${(process.env.APP_URL || process.env.FRONTEND_URL || "").replace(/\/+$/, "")}/dashboard/team-attendance`;
+    const applicantPosition = req.user.position || "Member";
+    const applicantDepartment = req.user.department || "General";
+    const leaveText = [
+      `Dear ${process.env.WORK_REPORT_ADMIN_NAME || "Kanika Mam"},`,
+      ``,
+      `I hope you are doing well.`,
+      ``,
+      `I have submitted a leave application for your review. The details are as follows:`,
+      ``,
+      `Employee: ${req.user.name} (${applicantPosition} · ${applicantDepartment})`,
+      `Email: ${applicantEmail || "N/A"}`,
+      `Leave Type: ${leaveType}`,
+      `Duration: ${durationType}`,
+      `Dates: ${startDate} to ${endDate} (${outcome.leave.totalDays} day(s))`,
+      `Reason: ${reason || "No reason provided"}`,
+      ``,
+      `You can review the request in Team Attendance:`,
+      leaveReviewUrl,
+      ``,
+      `I kindly request you to review and approve my leave.`,
+      ``,
+      `Thank you.`,
+      ``,
+      `Best regards,`,
+      `${req.user.name}`,
+      `${applicantPosition}, ${applicantDepartment}`,
+    ].join("\n");
+
+    for (const targetEmail of leaveAdminEmails) {
+      if (recipientEmails.has(targetEmail.toLowerCase())) continue;
+      tasks.push(
+        (async () => {
+          const emailOutcome = await sendEmailChannel({
+            to: targetEmail,
+            from: dynamicFrom,
+            replyTo: applicantEmail || null,
+            subject: leaveSubject,
+            text: leaveText,
+          });
+          await logDelivery({
+            userId: req.user.id,
+            channel: "EMAIL",
+            eventType: "leave_request",
+            recipient: targetEmail,
+            subject: leaveSubject,
+            message: leaveText,
+            status: emailOutcome.status,
+            errorMessage: emailOutcome.error || null,
+            dedupeKey: `leave-request-admin:${outcome.leave.id}:${targetEmail.toLowerCase()}`,
+            metadata: {
+              leaveId: outcome.leave.id,
+              userId: req.user.id,
+              from: applicantEmail || undefined,
+              leaveType,
+              startDate,
+              endDate,
+              totalDays: outcome.leave.totalDays,
+            },
+          });
+        })()
+      );
+    }
+
+    if (tasks.length) {
+      await Promise.allSettled(tasks).catch((err) =>
+        console.error("Leave apply external alert failed:", err.message)
+      );
     }
 
     return res.status(201).json({
