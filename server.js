@@ -27,6 +27,7 @@ const { emitMissedCheckoutReminders } = require("./src/controllers/attendanceCon
 const { sendDailyHrDigest, emitPendingLeaveReminders } = require("./src/lib/hrDigest");
 const { runScheduledWorkReports } = require("./src/lib/workReportEmails");
 const { postDailyCelebrationsToChat } = require("./src/lib/celebrations");
+const { autoApplyUpcomingBirthdayLeaves } = require("./src/lib/birthdayLeaveAutoApply");
 const { attachRealtimeNotifications } = require("./src/lib/realtimeNotifications");
 
 // ─── Import Routes ──────────────────────────────────────────────────────────
@@ -181,6 +182,9 @@ const startServer = async () => {
     postDailyCelebrationsToChat().catch((error) => {
       console.error("Unable to post daily celebrations:", error);
     });
+    autoApplyUpcomingBirthdayLeaves().catch((error) => {
+      console.error("Unable to auto-apply upcoming birthday leaves:", error);
+    });
     setInterval(() => {
       emitDeadlineNotifications().catch((error) => {
         console.error("Unable to generate ticket deadline notifications:", error);
@@ -193,6 +197,9 @@ const startServer = async () => {
       });
       postDailyCelebrationsToChat().catch((error) => {
         console.error("Unable to post daily celebrations:", error);
+      });
+      autoApplyUpcomingBirthdayLeaves().catch((error) => {
+        console.error("Unable to auto-apply upcoming birthday leaves:", error);
       });
     }, 60 * 60 * 1000).unref();
     // Check every 5 minutes so the 10:30 AM Daily HR Digest and To-Do / EOD / Monthly emails dispatch promptly

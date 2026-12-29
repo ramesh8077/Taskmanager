@@ -41,6 +41,7 @@ const { can } = require("../src/lib/rbac");
 const { runScheduledWorkReports } = require("../src/lib/workReportEmails");
 const { sendDailyHrDigest, emitPendingLeaveReminders } = require("../src/lib/hrDigest");
 const { postDailyCelebrationsToChat } = require("../src/lib/celebrations");
+const { autoApplyUpcomingBirthdayLeaves } = require("../src/lib/birthdayLeaveAutoApply");
 
 // ─── Import Database ────────────────────────────────────────────────────────
 
@@ -209,11 +210,12 @@ async function handleWorkReportCron(req, res) {
   if (!authorized) return;
 
   try {
-    const [workReports, hrDigest, celebrations, pendingLeaveReminders] = await Promise.all([
+    const [workReports, hrDigest, celebrations, pendingLeaveReminders, birthdayLeaves] = await Promise.all([
       runScheduledWorkReports({ slot: req.query?.slot || null }),
       sendDailyHrDigest({ force: false }).catch((err) => ({ error: err.message })),
       postDailyCelebrationsToChat().catch((err) => ({ error: err.message })),
       emitPendingLeaveReminders().catch((err) => ({ error: err.message })),
+      autoApplyUpcomingBirthdayLeaves().catch((err) => ({ error: err.message })),
     ]);
 
     return res.status(200).json({
@@ -224,6 +226,7 @@ async function handleWorkReportCron(req, res) {
         hrDigest,
         celebrations,
         pendingLeaveReminders,
+        birthdayLeaves,
       },
     });
   } catch (error) {
