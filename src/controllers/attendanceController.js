@@ -1375,31 +1375,39 @@ async function switchWorkMode(req, res) {
   }
 }
 
-function reconcileRecordWithSessions(plain, effectiveRules) {
+function reconcileRecordWithSessions(plain, effectiveRules, { now = new Date(), todayDate = null } = {}) {
   const sessions = Array.isArray(plain.sessions) ? plain.sessions : [];
-  const closedWork = sessions.filter((s) => (s.sessionType || "WORK") === "WORK" && s.checkOutAt);
-  if (!closedWork.length) return plain;
+  const workSessions = sessions.filter((s) => (s.sessionType || "WORK") === "WORK");
+  const closedWork = workSessions.filter((s) => s.checkOutAt);
+  const effectiveToday = todayDate || formatDateInTimezone(now, effectiveRules.timezone);
+  const isToday = String(plain.attendanceDate) === effectiveToday;
+  const hasOpenWorkToday = isToday && workSessions.some((s) => !s.checkOutAt);
+  if (!closedWork.length && !hasOpenWorkToday) return plain;
 
-  const mergedMinutes = computeMergedWorkMinutes(closedWork);
+  const mergedMinutes = computeMergedWorkMinutes(
+    hasOpenWorkToday ? workSessions : closedWork,
+    hasOpenWorkToday ? now : null
+  );
   const hasOpen = sessions.some((s) => !s.checkOutAt);
   const { overtimeMinutes, deficitMinutes } = computeOvertimeAndDeficit(
     mergedMinutes,
     effectiveRules.dailyHoursCap
   );
   const coverEval = evaluateLateCover({
-    firstCheckInAt: plain.firstCheckInAt || closedWork[0]?.checkInAt || null,
+    firstCheckInAt: plain.firstCheckInAt || workSessions[0]?.checkInAt || null,
     workMinutes: mergedMinutes,
     settings: effectiveRules,
+    now,
     hasOpenSession: hasOpen,
   });
   const workModesSummary = summarizeWorkModes(
-    sessions.filter((s) => (s.sessionType || "WORK") === "WORK"),
+    workSessions,
     plain.workMode || "WFO"
   );
 
   let nextStatus = plain.status;
   if (nextStatus === "PRESENT" || nextStatus === "LATE") {
-    if (!isLateCheckIn(plain.firstCheckInAt || closedWork[0]?.checkInAt, effectiveRules)) {
+    if (!isLateCheckIn(plain.firstCheckInAt || workSessions[0]?.checkInAt, effectiveRules)) {
       nextStatus = "PRESENT";
     } else if (coverEval.coverStatus === "COVERED" || coverEval.coverStatus === "PARTIAL") {
       nextStatus = "PRESENT";
@@ -1486,7 +1494,7 @@ async function getCalendar(req, res) {
         birthdays,
         workByDate,
         records: records.map((record) => {
-          const reconciled = reconcileRecordWithSessions(record.get({ plain: true }), effectiveRules);
+          const reconciled = reconcileRecordWithSessions(record.get({ plain: true }), effectiveRules, { todayDate });
           return {
             ...reconciled,
             cappedMinutes: capDailyMinutes(reconciled.totalMinutes, effectiveRules.dailyHoursCap),
@@ -1546,7 +1554,7 @@ async function getRecords(req, res) {
         timezone: effectiveRules.timezone,
         dailyHoursCap: Number(effectiveRules.dailyHoursCap),
         records: records.map((record) => {
-          const plain = reconcileRecordWithSessions(record.get({ plain: true }), effectiveRules);
+          const plain = reconcileRecordWithSessions(record.get({ plain: true }), effectiveRules, { now });
           const sessions = Array.isArray(plain.sessions) ? plain.sessions : [];
           const breakSessions = sessions.filter((s) => s.sessionType === "BREAK");
           const openWorkMinutes = sessions.reduce(
